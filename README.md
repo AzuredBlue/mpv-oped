@@ -109,9 +109,11 @@ The second mpv runs `worker.lua`, which
 5. otherwise compares it with the nearest episodes. A match of a standard length
    (90 or 60 seconds) between two cuts is accepted at once. Anything else needs a
    second episode that agrees, and up to ten are asked if the first ones only have
-   part of the song or talk over it;
+   part of the song or talk over it, unless the usual song of the show is known;
 6. places both ends on the silence around the cuts, or where the two episodes start
-   and stop sounding the same, and then on the exact cut if the index of the file has it;
+   and stop sounding the same, and then on the exact cut. Most files have it in their
+   index. For the others, such as those of streaming services, it looks at the two
+   seconds of video around each end (`frames.lua`);
 7. compares how loud the song is in both. A voice on top of it shows as a difference,
    and an ending is only marked where there is none.
 

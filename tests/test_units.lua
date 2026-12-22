@@ -313,15 +313,24 @@ function tests.the_same_scene_shows_in_the_index()
     equal(index.same(first, cache.path("missing.mkv"), false, 720), nil)
 end
 
-function tests.sections_end_on_the_cuts_in_the_index()
-    local path = matroska("cuts.mkv", constant(100000, 300), { [40] = 40.3, [130] = 130.2, [200] = 200.4 })
+function tests.the_index_has_cuts_or_does_not()
+    local moved = {}
+    for second = 10, 290, 14 do moved[second] = second + 0.3 end
+    local cuts = index.cuts(matroska("cuts.mkv", constant(100000, 300), moved))
+    equal(#cuts > 20, true)
+    near(cuts[2], 10.3, 0.001)
+    equal(index.cuts(matroska("regular.mkv", constant(100000, 300))), nil)
+end
+
+function tests.sections_end_on_cuts()
     local function snapped(start, stop)
-        local s = index.snap(path, { start = start, stop = stop })
+        local s = index.snap({ start = start, stop = stop }, { 40.3, 130.2, 200.4, 250.1, 250.7 })
         return ("%.1f %.1f"):format(s.start, s.stop)
     end
     equal(snapped(39.5, 129.4), "40.3 130.2") -- both cuts, at the right distance
     equal(snapped(40, 160.1), "40.3 160.1") -- the others are no cuts
     equal(snapped(38.9, 200.2), "38.9 200.4")
+    equal(snapped(250.5, 280), "250.1 280.0") -- the first one at the start
 end
 
 function tests.credits_with_a_silent_part_match()

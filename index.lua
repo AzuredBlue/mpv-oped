@@ -26,6 +26,8 @@ local EMPTY = 0.8
 -- Seconds that a cut can be away from a time found in the audio, if there is one at both
 -- ends of a section with its length between them, and for each end alone.
 local NEAR_BOTH, NEAR = 1, 0.6
+-- Cuts per minute in an index that has them. Others have less than 1, and these 10.
+local FEWEST = 3
 -- Everything in front of the first cluster fits in here, apart from attachments.
 local HEAD = 65536
 local SEGMENT, SEEK_HEAD, SEEK, SEEK_ID, SEEK_POSITION = 0x18538067, 0x114D9B74, 0x4DBB, 0x53AB, 0x53AC
@@ -188,13 +190,17 @@ local function rate_of(path)
     return out
 end
 
--- Moves the ends of a section to the cuts next to them, where the index has them.
-function M.snap(path, section)
+-- Times of the cuts in a file, or nil if its index does not have them.
+function M.cuts(path)
     local rate = rate_of(path)
-    if not rate then return section end
+    return rate and #rate.cuts > FEWEST * #rate / 60 and rate.cuts or nil
+end
+
+-- Moves the ends of a section to the cuts next to them.
+function M.snap(section, cuts)
     local function near(time, reach)
         local out = {}
-        for _, cut in ipairs(rate.cuts) do
+        for _, cut in ipairs(cuts) do
             if abs(cut - time) <= reach then out[#out + 1] = cut end
         end
         table.sort(out, function(a, b) return abs(a - time) < abs(b - time) end)
@@ -206,8 +212,10 @@ function M.snap(path, section)
             if abs(stop - start - (section.stop - section.start)) <= 0.09 then return { start = start, stop = stop } end
         end
     end
+    -- Audio tends to start late, and an opening can have another cut right after the first.
+    local starts = near(section.start, NEAR)
     return {
-        start = near(section.start, NEAR)[1] or section.start,
+        start = #starts > 0 and min(unpack(starts)) or section.start,
         stop = near(section.stop, NEAR)[1] or section.stop,
     }
 end
