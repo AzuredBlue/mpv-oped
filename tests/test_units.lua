@@ -9,6 +9,7 @@ local bit = bit or bit32 or require "bit"
 
 local cache, detect, fingerprint = require "cache", require "detect", require "fingerprint"
 local index, match, show, window = require "index", require "match", require "show", require "window"
+local subtitles = require "subtitles"
 
 local temporary = os.tmpname()
 os.remove(temporary)
@@ -269,8 +270,9 @@ function tests.an_episode_with_voices_on_the_song_confirms_it()
 end
 
 -- A Matroska file without content whose index has a keyframe every second. `sizes` are the
--- bytes between them. `moved` has other times for some of them.
-local function matroska(name, sizes, moved)
+-- bytes between them. `moved` has other times for some of them. `lines` are subtitles:
+-- { start, length, style, text }.
+local function matroska(name, sizes, moved, lines)
     local function number(value, count)
         local out = ""
         for _ = 1, count do out, value = string.char(value % 256) .. out, math.floor(value / 256) end
@@ -278,12 +280,22 @@ local function matroska(name, sizes, moved)
     end
     local function element(id, content) return id .. "\1" .. number(#content, 7) .. content end
     local cues, position = {}, 0
+    -- One cluster with all the lines, at the very start.
+    local cluster = ""
+    for _, line in ipairs(lines or {}) do
+        cues[#cues + 1] = element("\187", element("\179", number(line[1] * 1000, 4)) .. element("\183",
+            element("\247", "\2") .. element("\241", number(0, 6)) .. element("\240", number(#cluster, 4))
+            .. element("\178", number(line[2] * 1000, 4))))
+        cluster = cluster .. element("\160", element("\161", "\130\0\0\0" .. ("0,0,%s,,0,0,0,,%s"):format(line[3], line[4])))
+    end
+    cluster = element("\31\67\182\117", cluster)
     for second = 0, #sizes do
         cues[#cues + 1] = element("\187", element("\179", number((moved and moved[second] or second) * 1000, 4))
             .. element("\183", element("\247", "\1") .. element("\241", number(position, 6))))
         position = position + (sizes[second + 1] or 0)
     end
-    local tracks = element("\22\84\174\107", element("\174", element("\215", "\1") .. element("\131", "\1")))
+    local tracks = element("\22\84\174\107", element("\174", element("\215", "\1") .. element("\131", "\1"))
+        .. element("\174", element("\215", "\2") .. element("\131", "\17") .. element("\134", "S_TEXT/ASS")))
     local function seek_head(place)
         return element("\17\77\155\116", element("\77\187",
             element("\83\171", "\28\83\187\107") .. element("\83\172", number(place, 4))))
@@ -291,7 +303,7 @@ local function matroska(name, sizes, moved)
     local path = cache.path(name)
     local file = io.open(path, "wb")
     file:write(element("\26\69\223\163", ""), "\24\83\128\103\1\255\255\255\255\255\255\255",
-        seek_head(#seek_head(0) + #tracks), tracks, element("\28\83\187\107", table.concat(cues)))
+        cluster, seek_head(#cluster + #seek_head(0) + #tracks), tracks, element("\28\83\187\107", table.concat(cues)))
     file:close()
     return path
 end
@@ -322,6 +334,42 @@ function tests.sections_end_on_the_cuts_in_the_index()
     equal(snapped(39.5, 129.4), "40.3 130.2") -- both cuts, at the right distance
     equal(snapped(40, 160.1), "40.3 160.1") -- the others are no cuts
     equal(snapped(38.9, 200.2), "38.9 200.4")
+end
+
+function tests.subtitles_show_where_nobody_talks()
+    local lines = {}
+    for i = 0, 99 do
+        -- Someone talks up to 200 s and after 300 s, and a song and a sign are between.
+        local time = i < 50 and i * 4 or 300 + (i - 50) * 4
+        lines[#lines + 1] = { time, 3, "Default", "Hello" }
+    end
+    for i = 0, 19 do lines[#lines + 1] = { 205 + i * 4, 3, "OP - English", "La la" } end
+    lines[#lines + 1] = { 250, 5, "Default", "{\\pos(1,2)}School" }
+    table.sort(lines, function(a, b) return a[1] < b[1] end)
+    local path = matroska("lines.mkv", constant(100000, 500), nil, lines)
+    local parts = subtitles.quiet(path, 0, 500, 50, {})
+    equal(#parts, 1)
+    near(parts[1].start, 199, 0.1)
+    near(parts[1].stop, 300, 0.1)
+    equal(subtitles.quiet(matroska("none.mkv", constant(100000, 500)), 0, 500, 50, {}), nil)
+    -- Lyrics that look like dialogue are the same in another episode.
+    local other = {}
+    for i, line in ipairs(lines) do
+        local sung = line[1] > 200 and line[1] < 300
+        lines[i] = { line[1], line[2], "Default", sung and "Lyrics of the song " .. i or "Hello, this is number " .. i }
+        other[i] = { line[1], line[2], "Default", sung and lines[i][4] or "Something else, number " .. i }
+    end
+    path = matroska("lines.mkv", constant(100000, 500), nil, lines)
+    equal(subtitles.quiet(path, 0, 500, 50, {}), nil)
+    equal(#subtitles.quiet(path, 0, 500, 50, { matroska("other.mkv", constant(100000, 500), nil, other) }), 1)
+    -- People talk throughout, unlike in another episode.
+    local quiet = {}
+    for i, line in ipairs(other) do
+        line[4] = "They say this at " .. line[1]
+        if line[1] < 200 or line[1] >= 300 then quiet[#quiet + 1] = { line[1], line[2], "Default", "And this at " .. i } end
+    end
+    path = matroska("talk.mkv", constant(100000, 500), nil, other)
+    equal(#subtitles.quiet(path, 0, 500, 50, { matroska("quiet.mkv", constant(100000, 500), nil, quiet) }), 0)
 end
 
 function tests.credits_with_a_silent_part_match()

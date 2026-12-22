@@ -101,7 +101,8 @@ The second mpv runs `worker.lua`, which
 2. decodes the audio there (`decode.lua`): of an opening only its beginning and its end,
    of an ending all of it. If there is no such scene, or the audio does not agree, or it
    is another kind of file, it reads the first or last few minutes instead, and widens
-   that in two steps up to the first twelve or the last eight minutes;
+   that in two steps up to the first twelve or the last eight minutes. The last step
+   goes only as far as the subtitles have a part without dialogue (`subtitles.lua`);
 3. turns it into a Chromaprint fingerprint, 32 bits for every 0.12 seconds
    (`fingerprint.lua`);
 4. compares it with the openings and endings already known for this show, while
