@@ -648,17 +648,25 @@ fn place(
     let (section, certain) = match best {
         Some((_, section)) => (section, true),
         None => {
-            let quietest = |from: f64, to: f64, otherwise: f64| {
+            let gap = |from: f64, to: f64| {
                 let steps = ((to - from) / STEP) as usize;
-                let at = (0..=steps)
+                (0..=steps)
                     .map(|k| from + k as f64 * STEP)
                     .min_by(|x, y| loudness(*x).total_cmp(&loudness(*y)))
-                    .unwrap();
-                if loudness(at) <= QUIET { at } else { otherwise }
+                    .filter(|at| loudness(*at) <= QUIET)
             };
-            let start = quietest(run.start - 1.5, run.start + 0.3, run.start - 0.5);
-            let end = quietest(run.end - 1.0, run.end + 1.0, run.end);
-            (Section { start, end }, false)
+            let start = gap(run.start - 1.5, run.start + 0.3);
+            let end = gap(run.end - 1.0, run.end + 1.0);
+            // A song that starts under the last scene has no gap in front of it.
+            // The section starts later then, a standard length before its end.
+            let counted = end
+                .map(|end| end - STANDARD[0])
+                .filter(|at| (0.0..10.0).contains(&(at - run.start)));
+            let section = Section {
+                start: start.or(counted).unwrap_or(run.start - 0.5),
+                end: end.unwrap_or(run.end),
+            };
+            (section, false)
         }
     };
     let start = section.start.max(0.0);
@@ -794,6 +802,12 @@ mod tests {
         // The first part of an ending is the ending itself.
         let (s, _) = place(Kind::Ed, section(56.6, 180.0), 1420.0, &quiet);
         assert!((s.start - 56.0).abs() < 0.3, "{s:?}");
+    }
+
+    #[test]
+    fn a_song_that_starts_under_the_scene_is_counted_back_from_its_end() {
+        let (s, _) = place(Kind::Ed, section(1310.3, 1405.6), 1500.0, &cuts(&[1405.6]));
+        assert!((s.start - 1315.6).abs() < 0.3, "{s:?}");
     }
 
     #[test]
