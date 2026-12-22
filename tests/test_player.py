@@ -299,7 +299,6 @@ class PlayerTest(unittest.TestCase):
         time.sleep(0.2)
         player.command("keypress", "ENTER")
         player.wait("the next file", lambda: player.get("playlist-pos") == 1)
-        player.command("playlist-remove", 1)
         player.command("loadfile", self.files[3])
         player.wait_chapters("OP", "Episode", "ED")
         player.seek(340)
