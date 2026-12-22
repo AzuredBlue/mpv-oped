@@ -39,7 +39,12 @@ fn escape(text: &str) -> String {
 fn json(kind: Kind, outcome: &Outcome) -> String {
     match outcome {
         Outcome::Found(s) => {
-            format!("\"{}\":{{\"start\":{:.3},\"end\":{:.3}}}", kind.name(), s.start, s.end)
+            format!(
+                "\"{}\":{{\"start\":{:.3},\"end\":{:.3}}}",
+                kind.name(),
+                s.start,
+                s.end
+            )
         }
         Outcome::Nothing => format!("\"{}\":false", kind.name()),
     }
@@ -65,7 +70,11 @@ fn run() -> Result<String, String> {
     let cache = Cache::open(&cache.ok_or("no --cache")?);
     let mut file = file.ok_or("no file")?;
 
-    let priority = if command == "prepare" { Priority::Idle } else { Priority::Low };
+    let priority = if command == "prepare" {
+        Priority::Idle
+    } else {
+        Priority::Low
+    };
     let decoder = |mpv: Option<PathBuf>| Decoder {
         mpv: mpv.unwrap_or_else(sys::find_mpv),
         priority,

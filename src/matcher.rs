@@ -72,15 +72,14 @@ fn probe_alignment_avx2(a: &[u32], b: &[u32]) -> bool {
 /// Picks the widest instructions this CPU has.
 fn probe_function() -> impl Fn(&[u32], &[u32]) -> bool {
     #[cfg(target_arch = "x86_64")]
-    let level = if is_x86_feature_detected!("avx512vpopcntdq")
-        && is_x86_feature_detected!("avx512vl")
-    {
-        2
-    } else if is_x86_feature_detected!("avx2") {
-        1
-    } else {
-        0
-    };
+    let level =
+        if is_x86_feature_detected!("avx512vpopcntdq") && is_x86_feature_detected!("avx512vl") {
+            2
+        } else if is_x86_feature_detected!("avx2") {
+            1
+        } else {
+            0
+        };
     move |a, b| {
         // SAFETY: the features were detected above.
         #[cfg(target_arch = "x86_64")]
@@ -167,5 +166,55 @@ fn score_alignment(a: &[u32], b: &[u32], i: usize, j: usize, min: usize, out: &m
     }
     if best > 0 {
         close(start, end, best);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise(seed: u32, n: usize) -> Vec<u32> {
+        let mut state = seed;
+        (0..n)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state
+            })
+            .collect()
+    }
+
+    /// Two episodes sharing `song`, at 500 in the first and at 900 in the second.
+    fn pair(song: &[u32]) -> (Vec<u32>, Vec<u32>) {
+        let (mut a, mut b) = (noise(1, 3000), noise(2, 3000));
+        a[500..500 + song.len()].copy_from_slice(song);
+        b[900..900 + song.len()].copy_from_slice(song);
+        (a, b)
+    }
+
+    #[test]
+    fn finds_shared_audio_despite_bit_errors() {
+        let (a, mut b) = pair(&noise(3, 700));
+        for v in &mut b {
+            *v ^= 0b1001_0000_0010; // 3 of 32 bits
+        }
+        let found = runs(&a, &b, 0);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].a_start.abs_diff(500) < 5 && found[0].a_end().abs_diff(1200) < 5);
+        assert_eq!(found[0].b_start - found[0].a_start, 400);
+    }
+
+    #[test]
+    fn speech_over_the_music_does_not_split_a_run() {
+        let (a, mut b) = pair(&noise(3, 700));
+        b[1200..1230].copy_from_slice(&noise(4, 30));
+        assert_eq!(runs(&a, &b, 0).len(), 1);
+    }
+
+    #[test]
+    fn unrelated_audio_and_silence_do_not_match() {
+        assert_eq!(runs(&noise(1, 5000), &noise(2, 5000), 0), []);
+        assert_eq!(runs(&[SILENCE; 2000], &[SILENCE; 2000], 0), []);
     }
 }

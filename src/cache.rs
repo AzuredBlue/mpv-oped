@@ -95,9 +95,7 @@ impl Cache {
                 start: words.next()?.parse().ok()?,
                 end: words.next()?.parse().ok()?,
             })),
-            "nothing" => {
-                (words.next()? == format!("{evidence:016x}")).then_some(Outcome::Nothing)
-            }
+            "nothing" => (words.next()? == format!("{evidence:016x}")).then_some(Outcome::Nothing),
             _ => None,
         }
     }
@@ -153,7 +151,11 @@ impl Cache {
     /// Drops entries of files that have not been played for months. Templates
     /// stay: they are small, and a show can come back after a long break.
     pub fn prune(&self) {
-        for entry in std::fs::read_dir(&self.folder).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(&self.folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let path = entry.path();
             let old = entry
                 .metadata()
@@ -196,7 +198,10 @@ mod tests {
         c.save_outcome(&key, Kind::Op, 7, &Outcome::Nothing);
         assert_eq!(c.outcome(&key, Kind::Op, 7), Some(Outcome::Nothing));
         assert_eq!(c.outcome(&key, Kind::Op, 8), None);
-        let found = Outcome::Found(Section { start: 60.5, end: 150.5 });
+        let found = Outcome::Found(Section {
+            start: 60.5,
+            end: 150.5,
+        });
         c.save_outcome(&key, Kind::Op, 7, &found);
         assert_eq!(c.outcome(&key, Kind::Op, 8), Some(found));
         std::fs::remove_dir_all(&c.folder).unwrap();
@@ -205,7 +210,12 @@ mod tests {
     #[test]
     fn templates_round_trip() {
         let c = cache("templates");
-        let t = Template { kind: Kind::Ed, lead: 0.4, length: 90.0, items: vec![1, 2, u32::MAX] };
+        let t = Template {
+            kind: Kind::Ed,
+            lead: 0.4,
+            length: 90.0,
+            items: vec![1, 2, u32::MAX],
+        };
         c.save_templates("show", "ja", std::slice::from_ref(&t));
         assert_eq!(c.templates("show", "ja"), [t]);
         assert_eq!(c.templates("show", "en"), []);

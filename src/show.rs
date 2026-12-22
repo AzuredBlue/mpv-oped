@@ -128,7 +128,10 @@ fn find_episode(text: &[char]) -> Option<(usize, Option<u32>, f32)> {
         }
     }
     // "Show 02"
-    let end = text.iter().rposition(|c| !matches!(c, ' ' | '_' | '.' | '-'))? + 1;
+    let end = text
+        .iter()
+        .rposition(|c| !matches!(c, ' ' | '_' | '.' | '-'))?
+        + 1;
     let start = text[..end]
         .iter()
         .rposition(|c| c.is_whitespace() || matches!(c, '_' | '.'))?
@@ -219,18 +222,62 @@ mod tests {
 
     #[test]
     fn release_names() {
-        check("/a/[SubsPlease] Kusuriya no Hitorigoto - 49v2 (1080p) [F14E89B9].mkv", "kusuriya no hitorigoto", 49.0);
-        check("/a/Ranma.1-2.2024.S03E12.Hold.Me.Close.1080p.NF.WEB-DL.H.264-VARYG.mkv", "ranma 1 2 2024 s3", 12.0);
-        check("/a/[Judas] Bleach Thousand Year Blood War E13.mkv", "bleach thousand year blood war", 13.0);
-        check("/a/[Judas] Mob Psycho 100 - S03E01.mkv", "mob psycho 100 s3", 1.0);
-        check("/a/[Trix] Blue Lock S02E01 v2 (WEB 1080p AV1 E-AC3) [6242D362].mkv", "blue lock s2", 1.0);
-        check("/a/[MTBB] Nekomonogatari (Black) - 01v2 [9AD4CBD1].mkv", "nekomonogatari black", 1.0);
-        check("/a/[DB]Nichijou_-_01_(Dual Audio_10bit_BD1080p_x265).mkv", "nichijou", 1.0);
-        check("/a/[MiniMTBB] Monogatari Series Off & Monster Season - 06.5 (BD 1080p) [2325D958].mkv", "monogatari series off monster season", 6.5);
-        check("/a/[Arid] Hinamatsuri - 01 - Arrival of the Girl! [E8EAA602].mkv", "hinamatsuri", 1.0);
+        check(
+            "/a/[SubsPlease] Kusuriya no Hitorigoto - 49v2 (1080p) [F14E89B9].mkv",
+            "kusuriya no hitorigoto",
+            49.0,
+        );
+        check(
+            "/a/Ranma.1-2.2024.S03E12.Hold.Me.Close.1080p.NF.WEB-DL.H.264-VARYG.mkv",
+            "ranma 1 2 2024 s3",
+            12.0,
+        );
+        check(
+            "/a/[Judas] Bleach Thousand Year Blood War E13.mkv",
+            "bleach thousand year blood war",
+            13.0,
+        );
+        check(
+            "/a/[Judas] Mob Psycho 100 - S03E01.mkv",
+            "mob psycho 100 s3",
+            1.0,
+        );
+        check(
+            "/a/[Trix] Blue Lock S02E01 v2 (WEB 1080p AV1 E-AC3) [6242D362].mkv",
+            "blue lock s2",
+            1.0,
+        );
+        check(
+            "/a/[MTBB] Nekomonogatari (Black) - 01v2 [9AD4CBD1].mkv",
+            "nekomonogatari black",
+            1.0,
+        );
+        check(
+            "/a/[DB]Nichijou_-_01_(Dual Audio_10bit_BD1080p_x265).mkv",
+            "nichijou",
+            1.0,
+        );
+        check(
+            "/a/[MiniMTBB] Monogatari Series Off & Monster Season - 06.5 (BD 1080p) [2325D958].mkv",
+            "monogatari series off monster season",
+            6.5,
+        );
+        check(
+            "/a/[Arid] Hinamatsuri - 01 - Arrival of the Girl! [E8EAA602].mkv",
+            "hinamatsuri",
+            1.0,
+        );
         check("/a/Show Name 07.mkv", "show name", 7.0);
-        check("/a/My Show/Season 1/03 - Title.mkv", "my show season 1", 3.0);
-        check("/a/Fire Force S01/S01E24-The Burning Past [1D353400].mkv", "fire force s01 s1", 24.0);
+        check(
+            "/a/My Show/Season 1/03 - Title.mkv",
+            "my show season 1",
+            3.0,
+        );
+        check(
+            "/a/Fire Force S01/S01E24-The Burning Past [1D353400].mkv",
+            "fire force s01 s1",
+            24.0,
+        );
     }
 
     #[test]

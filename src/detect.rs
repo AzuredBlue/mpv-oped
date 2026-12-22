@@ -238,12 +238,13 @@ impl<'a> Finder<'a> {
             for (_, other) in siblings.iter().take(EPISODES[stage]) {
                 // Decoding stops early once this other episode settles it.
                 let mut settled = None;
-                let theirs = self.window(other, kind, theirs.min(duration / 2.0), &mut |window, _| {
-                    settled = shared(&mine, window, kind, duration)
-                        .into_iter()
-                        .find(|s| s.certain && in_place(s));
-                    settled.is_some()
-                });
+                let theirs =
+                    self.window(other, kind, theirs.min(duration / 2.0), &mut |window, _| {
+                        settled = shared(&mine, window, kind, duration)
+                            .into_iter()
+                            .find(|s| s.certain && in_place(s));
+                        settled.is_some()
+                    });
                 let Ok(theirs) = theirs else { continue };
                 let mut found = match settled {
                     Some(s) => vec![s],
@@ -484,7 +485,9 @@ impl<'a> Finder<'a> {
                 ControlFlow::Continue(())
             })?;
         track.duration = meta.duration;
-        let window = builder.ok_or("no audio")?.finish(!stopped && length.is_none());
+        let window = builder
+            .ok_or("no audio")?
+            .finish(!stopped && length.is_none());
         self.decoded += window.end() - window.start;
         let window = join(&window);
         if !stopped {
@@ -576,8 +579,16 @@ fn obscured(run: &Run, a: &[u32], b: &[u32]) -> f64 {
 /// Times where a run starts and ends.
 fn span(run: &Run, w: &Window, duration: f64) -> Section {
     Section {
-        start: if run.a_start == 0 && w.start == 0.0 { 0.0 } else { w.time(run.a_start) },
-        end: if run.a_end() == w.items.len() && w.to_end { duration } else { w.time(run.a_end()) },
+        start: if run.a_start == 0 && w.start == 0.0 {
+            0.0
+        } else {
+            w.time(run.a_start)
+        },
+        end: if run.a_end() == w.items.len() && w.to_end {
+            duration
+        } else {
+            w.time(run.a_end())
+        },
     }
 }
 
@@ -596,7 +607,11 @@ fn place(run: Section, duration: f64, loudness: &dyn Fn(f64) -> f64) -> (Section
             let start = run.start + k as f64 * STEP;
             for extra in [-0.1, -0.05, 0.0, 0.05, 0.1] {
                 let end = start + length + extra;
-                if start < 0.0 || end > duration + 0.1 || end < run.end - 20.0 || end > run.end + 4.5 {
+                if start < 0.0
+                    || end > duration + 0.1
+                    || end < run.end - 20.0
+                    || end > run.end + 4.5
+                {
                     continue;
                 }
                 let (at_start, at_end) = (loudness(start), loudness(end));
@@ -646,7 +661,9 @@ fn template(
     matched: &std::ops::Range<usize>,
 ) -> Template {
     let first = ((section.start - w.start) / ITEM).ceil().max(0.0) as usize;
-    let last = ((section.end - w.start - 2.0 * CENTER) / ITEM).floor().max(0.0) as usize;
+    let last = ((section.end - w.start - 2.0 * CENTER) / ITEM)
+        .floor()
+        .max(0.0) as usize;
     let first = first.max(matched.start);
     let last = last.min(matched.end).max(first);
     Template {
@@ -705,4 +722,102 @@ fn only_part_of(s: &Shared, w: &Window, t: &Template) -> bool {
         };
         known.overlap(s.section) > s.section.length() / 2.0
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section(start: f64, end: f64) -> Section {
+        Section { start, end }
+    }
+
+    /// Loud everywhere except for 0.3 s around the given cuts.
+    fn cuts<'a>(at: &'a [f64]) -> impl Fn(f64) -> f64 + 'a {
+        move |t| {
+            if at.iter().any(|c| (c - t).abs() < 0.15) {
+                5.0
+            } else {
+                60.0
+            }
+        }
+    }
+
+    #[test]
+    fn a_standard_length_between_two_cuts_is_certain() {
+        let (s, certain) = place(section(100.7, 189.6), 1420.0, &cuts(&[100.0, 190.0]));
+        assert!(certain);
+        assert!(
+            (s.start - 100.0).abs() < 0.3 && (s.end - 190.0).abs() < 0.3,
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn a_jingle_after_the_section_is_left_out() {
+        let (s, certain) = place(section(100.7, 199.5), 1420.0, &cuts(&[100.0, 190.0, 200.0]));
+        assert!(certain);
+        assert!((s.end - 190.0).abs() < 0.3, "{s:?}");
+    }
+
+    #[test]
+    fn shared_audio_without_cuts_is_not_certain() {
+        let (s, certain) = place(section(300.0, 370.0), 1420.0, &cuts(&[]));
+        assert!(!certain);
+        assert!(
+            (s.start - 300.0).abs() < 1.0 && (s.end - 370.0).abs() < 1.0,
+            "{s:?}"
+        );
+    }
+
+    fn noise(n: usize) -> Vec<u32> {
+        (1..=n as u32)
+            .map(|i| i.wrapping_mul(2654435761).rotate_left(i % 32))
+            .collect()
+    }
+
+    #[test]
+    fn a_template_counts_only_as_a_whole() {
+        let song = noise(720);
+        let known = Template {
+            kind: Kind::Ed,
+            lead: 0.5,
+            length: 90.0,
+            items: song.clone(),
+        };
+        let at = |items: Vec<u32>| Window {
+            start: 1000.0,
+            items,
+            ..Default::default()
+        };
+        let story = [0xffff_0000; 400];
+
+        let whole = at([&story[..], &song, &story].concat());
+        let found = match_template(&whole, &known, Kind::Ed, 1400.0).unwrap();
+        assert!(
+            (found.start - (1000.0 + 400.0 * ITEM - 0.5)).abs() < 0.01,
+            "{found:?}"
+        );
+        assert!((found.length() - 90.0).abs() < 0.01);
+
+        let part = at([&story[..], &song[200..], &story].concat());
+        assert_eq!(match_template(&part, &known, Kind::Ed, 1400.0), None);
+    }
+
+    #[test]
+    fn credits_that_go_on_in_silence_match() {
+        let items = [noise(720), vec![matcher::SILENCE; 700]].concat();
+        let known = Template {
+            kind: Kind::Ed,
+            lead: 0.0,
+            length: 176.0,
+            items: items.clone(),
+        };
+        let window = Window {
+            start: 1200.0,
+            items,
+            ..Default::default()
+        };
+        assert!(match_template(&window, &known, Kind::Ed, 1400.0).is_some());
+    }
 }

@@ -39,7 +39,7 @@ mod os {
                 } else {
                     2 << 13 | 7
                 };
-                syscall(IOPRIO_SET, 1i32, 0i32, class as i32);
+                syscall(IOPRIO_SET, 1i32, 0i32, class);
             }
         }
     }
@@ -63,7 +63,8 @@ mod os {
     /// The player that started the helper, if it is mpv itself.
     pub fn parent_executable() -> Option<PathBuf> {
         #[cfg(target_os = "linux")]
-        return std::fs::read_link(format!("/proc/{}/exe", std::os::unix::process::parent_id())).ok();
+        return std::fs::read_link(format!("/proc/{}/exe", std::os::unix::process::parent_id()))
+            .ok();
         #[cfg(not(target_os = "linux"))]
         None
     }
