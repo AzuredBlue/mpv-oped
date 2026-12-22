@@ -1,31 +1,30 @@
 -- Finds the opening or the ending of one episode.
 --
 -- Order of work, cheapest first: the result cache, the known songs of the show,
--- then comparing with other episodes. Audio is read in two steps, a normal window
--- and a wide one, and reading stops as soon as the answer is certain.
+-- then comparing with other episodes. Reading the files takes nearly all of the time,
+-- so audio is read in steps and only until the answer is certain.
 
 local cache = require "cache"
 local decode = require "decode"
 local match = require "match"
 local show = require "show"
 local window = require "window"
-local ITEM, CENTER, LOUD_STEP = window.ITEM, window.CENTER, window.LOUD_STEP
+local ITEM, CENTER = window.ITEM, window.CENTER
+local LOUD_STEP, LOUD_PER_ITEM = window.LOUD_STEP, window.LOUD_PER_ITEM
 local abs, ceil, floor, max, min = math.abs, math.ceil, math.floor, math.max, math.min
 
 -- trace: gets what happens on the way, as for string.format. For debugging.
 local M = { trace = function() end }
 
 -- part: which part of a file it is in.
--- windows: seconds to read there, normal, then wide. Of 501 openings and 526
+-- windows: seconds to read there: near, normal and wide. Of 501 openings and 526
 --   endings with known chapters, the normal window holds 95% and the wide one more
 --   than 98%.
--- obscured: largest share of a section that may have other sound on top of the
---   music. Real endings stand alone. If there are voices or effects on one, it plays
---   over a scene, which must not be skipped. Openings do get some of that.
 local KINDS = {
-    op = { part = "head", other = "tail", windows = { 360, 720 }, obscured = 0.3 },
-    ed = { part = "tail", other = "head", windows = { 240, 480 }, obscured = 0.07 },
+    op = { part = "head", other = "tail", windows = { 200, 360, 720 } },
+    ed = { part = "tail", other = "head", windows = { 150, 240, 480 } },
 }
+local NORMAL = 2
 -- Films have no OP and are not worth reading; clips are too short to have one.
 M.SHORTEST_EPISODE, M.LONGEST_EPISODE = 240, 4200
 -- Lengths a section can have. Shorter shared audio is a logo, a sponsor card, an
@@ -42,8 +41,8 @@ local LEFTOVER = 4
 -- after a jingle. With no more sound than JINGLE and at least CARDS seconds left,
 -- nothing worth watching follows.
 local JINGLE, CARDS = 5, 20
--- Other episodes to compare with in the normal and in the wide window.
-local EPISODES = { 2, 4 }
+-- Other episodes to compare with in each window.
+local EPISODES = { 1, 2, 4 }
 -- Mean bit errors up to which music is still recognisable under speech. Unrelated
 -- audio stays above 13 over a few seconds.
 local AUDIBLE = 12
@@ -53,6 +52,18 @@ local CLEAN = 5
 local BLOCK = 24
 -- Share of a known song that has to match clearly. The rest has to be audible.
 local CLEAR = 0.6
+-- Largest share of an opening that may have voices or effects on top of the music.
+local OBSCURED = 0.3
+-- An ending with those plays over a scene, which must not be skipped. The loudness
+-- shows them best: two copies of a song differ by about 0.5 dB, a voice on one of them
+-- makes that VOICE or more over VOICE_SPAN seconds. Differences below FLOOR dB are
+-- inaudible.
+local VOICE, VOICE_SPAN, FLOOR = 3, 2, 30
+-- Seconds around the ends of a section in which the exact cut is looked for.
+local EDGE = 4
+-- Smallest share of an ending without voices. It is cut to that share, so that one
+-- can start while the last scene goes on, or the next scene before it is over.
+local ALONE = 0.7
 -- Seconds of audio between two looks for known songs and for other matches.
 local ASK_SONGS, ASK_EPISODES = 4, 12
 
@@ -76,8 +87,13 @@ end
 --
 -- Some shows play the same prologue before every opening. The opening is then the
 -- last part of the run. Endings are the other way round: more credits follow them.
-function M.place(kind, run, duration, loudness)
+--
+-- `edges` gives the times at which the two episodes start and stop being the same, or
+-- nil where that is not clear.
+function M.place(kind, run, duration, loudness, edges)
     local STEP = 0.025
+    local first, last
+    if edges then first, last = edges() end
     local best, best_cost
     for _, standard in ipairs(STANDARD) do
         local reach = kind == "op" and standard == 90 and max(length(run) - standard + 3, 12) or 12
@@ -90,10 +106,15 @@ function M.place(kind, run, duration, loudness)
                     -- Audio can run right up to a cut on one side, but not on a side
                     -- where the run goes on, and not for the less common length.
                     local strict = standard < 90 or start > run.start + 12
-                    local start_ok = at_start <= QUIET or not strict and start < run.start + 1
+                    local start_ok = at_start <= QUIET or not strict and start < max(run.start, first or 0) + 1
                     local stop_ok = at_stop <= QUIET or not strict and stop > run.stop - 1.5
                     if start_ok and stop_ok and min(at_start, at_stop) <= QUIET then
-                        local cost = at_start + at_stop + 3 * abs(start - (run.start - 0.5)) + abs(stop - run.stop)
+                        local cost = at_start + at_stop + abs(stop - run.stop)
+                            + (first and 10 * abs(start - first) or 3 * abs(start - (run.start - 0.5)))
+                        -- The silence before a cut belongs to the part before it.
+                        for k = 1, 4 do
+                            if loudness(start + k * 0.5) <= QUIET then cost = cost + 3 end
+                        end
                         if not best or cost < best_cost then
                             best, best_cost = { start = start, stop = stop }, cost
                         end
@@ -117,13 +138,24 @@ function M.place(kind, run, duration, loudness)
     end
     local start = gap(run.start - 1.5, run.start + 0.3)
     local stop = gap(run.stop - 1, run.stop + 1)
+    if not start and first then
+        for _, standard in ipairs(STANDARD) do
+            local counted = first + standard
+            if last and abs(last - counted) < 0.3 then return { start = first, stop = counted }, true end
+            -- A title card that all episodes have can follow an opening.
+            if kind == "op" and run.stop > counted - 1 and run.stop < counted + 10 then
+                return { start = first, stop = counted }, false
+            end
+        end
+    end
     if not start and stop then
         -- A song that starts under the last scene has no gap in front of it. The
         -- section starts later then, a standard length before its end.
         local counted = stop - STANDARD[1]
-        if counted >= run.start and counted < run.start + 10 then start = counted end
+        local audible = first or run.start
+        if counted >= audible and counted < audible + 10 then start = counted end
     end
-    return { start = max(start or run.start - 0.5, 0), stop = stop or run.stop }, false
+    return { start = max(start or first or run.start - 0.5, 0), stop = stop or run.stop }, false
 end
 
 -- Runs -----------------------------------------------------------------------
@@ -159,9 +191,92 @@ local function obscured(run, a, b)
     return covered / max(blocks, 1)
 end
 
+-- How much two copies of a section differ in loudness, in dB: a list with a value every
+-- LOUD_STEP seconds, and the number of values up to the end of the section. It goes on
+-- for EDGE seconds before and after it. `shift` is how far the clock of `b` is ahead.
+local function differences(section, a, b, shift)
+    -- Averaged over 0.1 s, because the two are never aligned exactly.
+    local function level(w, i)
+        local loud, sum = w.loud, 0
+        if not loud[i - 2] or not loud[i + 2] then return false end
+        for k = i - 2, i + 2 do sum = sum + max(loud[k], FLOOR) end
+        return floor(sum / 5 + 0.5)
+    end
+    local count, edge = floor(length(section) / LOUD_STEP), floor(EDGE / LOUD_STEP)
+    local first = floor((section.start - a.start) / LOUD_STEP + 0.5)
+    local second = floor((section.start + shift - b.start) / LOUD_STEP + 0.5)
+    local mine, theirs = {}, {}
+    for i = 1 - edge, count + edge do mine[i] = level(a, first + i) end
+    for i = -5 - edge, count + edge + 6 do theirs[i] = level(b, second + i) end
+    -- Nothing is known outside of the windows.
+    local function between(i, offset)
+        return mine[i] and theirs[i + offset] and mine[i] - theirs[i + offset] or nil
+    end
+    local best, best_offset, best_gain
+    -- The shift of a run is only known to a tenth of a second.
+    for offset = -6, 6 do
+        local seen, total = {}, 0
+        for i = 1, count do
+            local d = between(i, offset) or 0
+            seen[d] = (seen[d] or 0) + 1
+        end
+        -- One of them can be louder throughout.
+        local gain, below = -100, 0
+        while below < count / 2 do gain, below = gain + 1, below + (seen[gain + 1] or 0) end
+        for d, times in pairs(seen) do total = total + min(abs(d - gain), 10) * times end
+        if not best or total < best then best, best_offset, best_gain = total, offset, gain end
+    end
+    local list = {}
+    for i = 1 - edge, count + edge do
+        list[i] = min(abs((between(i, best_offset) or best_gain) - best_gain), 10)
+    end
+    return list, count
+end
+
+-- Where two copies start (`way` = 1) or stop (-1) being the same, as an index into the
+-- list that differences() gives, near index `at`. Nil if that is not clear.
+local function change(list, at, way)
+    local reach, span = floor(EDGE / LOUD_STEP), floor(VOICE_SPAN / LOUD_STEP)
+    local best, found
+    local cost = 0
+    for i = at - way * (reach - 1), at + way * reach, way do
+        -- What is outside should differ, what is inside should not.
+        cost = cost + VOICE / 2 - min(list[i] or 0, VOICE)
+        if not best or cost < best then best, found = cost, i + way end
+    end
+    local outside, inside = 0, 0
+    for i = 1, span do
+        outside, inside = outside + (list[found - way * i] or 0), inside + (list[found + way * (i - 1)] or 0)
+    end
+    return outside > VOICE / 2 * span and inside < outside / 2 and found or nil
+end
+
+-- The part of an ending in which the song is alone, or nil if that is too little.
+-- Leaves an end as it is when the song is alone up to there.
+local function alone(section, a, b, shift)
+    local difference, count = differences(section, a, b, shift)
+    local span, sum = floor(VOICE_SPAN / LOUD_STEP), 0
+    local half = floor(span / 2)
+    local from, start, stop = 0, 0, 0
+    for i = 1, count + 1 do
+        sum = sum + (i <= count and difference[i] or 0) - (i > span and difference[i - span] or 0)
+        if i > count or i >= span and sum >= VOICE * span then
+            local to = i > count and count or i - half
+            if to - from > stop - start then start, stop = from, to end
+            from = i - half
+        end
+    end
+    if (stop - start) * LOUD_STEP < max(ALONE * length(section), SHORTEST) then return nil end
+    return {
+        start = start * LOUD_STEP > 2 and section.start + start * LOUD_STEP or section.start,
+        stop = (count - stop) * LOUD_STEP > 2 and section.start + stop * LOUD_STEP or section.stop,
+    }
+end
+
 -- Audio that `a` shares with another episode, on `a`'s clock. A list of
 -- { section =, shift = how far the other clock is ahead, first =, last = the values
---   that matched, certain = cut like a TV section, so one other episode is enough }
+--   that matched, certain = cut like a TV section, so one other episode is enough,
+--   trimmed = only the part of an ending in which nothing else is heard }
 local function shared(a, b, kind, duration)
     local runs = match.runs(a.items, b.items, floor(SHORTEST / 2 / ITEM))
     for _, run in ipairs(runs) do
@@ -183,10 +298,23 @@ local function shared(a, b, kind, duration)
             }
             local section, certain = M.place(kind, span, duration, function(t)
                 return max(window.loudness(a, t), window.loudness(b, t + shift))
+            end, function()
+                local list, count = differences(span, a, b, shift)
+                local first, last = change(list, 1, 1), change(list, count, -1)
+                return first and max(span.start + (first - 1) * LOUD_STEP, 0), last and span.start + last * LOUD_STEP
             end)
-            if length(section) >= SHORTEST and length(section) < LONGEST
-                and obscured(run, a.items, b.items) <= KINDS[kind].obscured then
-                out[#out + 1] = { section = section, shift = shift, first = run.a, last = last, certain = certain }
+            local whole = section
+            if kind == "ed" then
+                section = alone(whole, a, b, shift)
+            elseif obscured(run, a.items, b.items) > OBSCURED then
+                section = nil
+            end
+            if section and length(section) >= SHORTEST and length(section) < LONGEST then
+                local trimmed = section.start ~= whole.start or section.stop ~= whole.stop
+                out[#out + 1] = {
+                    section = section, shift = shift, first = run.a, last = last,
+                    certain = certain and not trimmed, trimmed = trimmed,
+                }
             end
         end
     end
@@ -199,14 +327,18 @@ end
 local function make_song(kind, w, section, found)
     local first = max(ceil((section.start - w.start) / ITEM), found.first)
     local last = max(min(floor((section.stop - w.start - 2 * CENTER) / ITEM), found.last), first)
-    local items = {}
+    local items, loud = {}, {}
     for i = first + 1, last do items[#items + 1] = w.items[i] end
-    return { kind = kind, lead = w.start + first * ITEM - section.start, length = length(section), items = items }
+    for i = first * LOUD_PER_ITEM + 1, last * LOUD_PER_ITEM do loud[#loud + 1] = w.loud[i] end
+    return {
+        kind = kind, lead = w.start + first * ITEM - section.start, length = length(section),
+        items = items, loud = loud,
+    }
 end
 
--- A song counts only as a whole. An ending that starts under a scene or an insert
--- song in the middle of one would match in part. `checked` values of the window have
--- been searched before.
+-- A song counts only as a whole, because an insert song in the middle of a scene would
+-- match in part. Only an ending can be cut, see ALONE. `checked` values of the window
+-- have been searched before.
 function M.match_song(w, song, kind, duration, checked)
     -- Credits can go on in silence, which never counts as a match.
     local audible = 0
@@ -217,12 +349,16 @@ function M.match_song(w, song, kind, duration, checked)
     local run = match.runs(w.items, song.items, floor(audible * CLEAR), from)[1]
     if not run then return nil end
     local grown = extend(run, w.items, song.items)
-    if grown.b > BLOCK or grown.b + grown.len + BLOCK < #song.items
-        or obscured(grown, w.items, song.items) > KINDS[kind].obscured then
-        return nil
-    end
     local start = w.start + (run.a - run.b) * ITEM - song.lead
     local section = { start = max(start, 0), stop = min(start + song.length, duration) }
+    if kind == "ed" then
+        if start < w.start - 1 or section.stop > window.stop(w) + 1 and not w.to_end then return nil end
+        section = alone(section, w, { start = 0, loud = song.loud }, -start - song.lead)
+        if not section then return nil end
+    elseif grown.b > BLOCK or grown.b + grown.len + BLOCK < #song.items
+        or obscured(grown, w.items, song.items) > OBSCURED then
+        return nil
+    end
     return in_place(section, kind, duration) and section or nil
 end
 
@@ -313,7 +449,15 @@ end
 
 local function key_of(path) return cache.key(path, pick.language, pick.id) end
 
--- The first or last `want` seconds of a file, from the cache as far as possible.
+-- Seconds at the end of a window without sound, such as silent credits.
+local function silent_end(w)
+    local last = #w.loud
+    while last > 0 and w.loud[last] <= QUIET do last = last - 1 end
+    return (#w.loud - last) * LOUD_STEP
+end
+
+-- The first or last `want` seconds of a file, from the cache as far as possible. The
+-- last ones are counted from where the sound ends.
 local function read(path, kind, want, enough, every)
     local key = key_of(path)
     if not key then return nil, "cannot read the file" end
@@ -322,6 +466,13 @@ local function read(path, kind, want, enough, every)
     if track.duration then want = min(want, track.duration / 2) end
     local reader = kind == "op" and read_head or read_tail
     local w, problem, added = reader(path, track, want, enough, every)
+    local rules = KINDS[kind].windows
+    local silent = kind == "ed" and w and w.to_end and silent_end(w) or 0
+    if silent > LEFTOVER then
+        local more
+        w, problem, more = reader(path, track, min(want + silent, rules[#rules], track.duration / 2), enough, every)
+        added = added or more
+    end
     if w and added then cache.save_track(key, track) end
     return w, problem
 end
@@ -329,8 +480,7 @@ end
 -- Search ---------------------------------------------------------------------
 
 -- Whether the episodes sharing a section have nothing more than it in common there.
--- If they do, this episode only has part of an opening or ending, for example an
--- ending that starts under the last scene.
+-- If they do, this episode only has part of an opening or ending.
 local function confirmed(candidate, kind)
     local votes = candidate.votes
     local first, second = votes[1], votes[#votes]
@@ -365,14 +515,14 @@ end
 -- Adds the song that the two nearest episodes share with each other. They have been
 -- read already, and a first episode often goes without the usual opening.
 local function learn(kind, siblings, songs)
-    local first, second = tracks[siblings[1].path], tracks[siblings[2].path]
+    local first, second = tracks[siblings[1].path] or {}, tracks[siblings[2].path] or {}
     local a, b = first[KINDS[kind].part], second[KINDS[kind].part]
     if not a or not b then return end
     for _, found in ipairs(shared(a, b, kind, first.duration)) do
         if found.certain and in_place(found.section, kind, first.duration) then
             M.trace("%s: episodes %g and %g share a song", kind, siblings[1].number, siblings[2].number)
             table.insert(songs, 1, make_song(kind, a, found.section, found))
-            return
+            return songs[1]
         end
     end
 end
@@ -407,10 +557,11 @@ local function search(path, kind, siblings, songs)
         -- them is not worth reading.
         local known = false
         for _, song in ipairs(songs) do known = known or song.kind == kind end
-        local reach = min(known and rules.windows[1] or want, duration / 2)
+        local last = stage == #rules.windows or want >= duration / 2
+        local reach = min(known and rules.windows[NORMAL] or want, duration / 2)
         local compared = min(EPISODES[stage], #siblings)
-        -- More likely the usual song is just outside the normal window.
-        if known and stage == 1 and want < duration / 2 then compared = 0 end
+        -- More likely the usual song is just outside this window.
+        if known and not last then compared = 0 end
         for i = 1, compared do
             local other = siblings[i].path
             -- Decoding stops early once this other episode settles it.
@@ -429,7 +580,8 @@ local function search(path, kind, siblings, songs)
             if #list == 0 and opposite then list = shared(mine, opposite, kind, duration) end
             M.trace("%s: compared with episode %g, %d shared parts", kind, siblings[i].number, #list)
             for _, found in ipairs(list) do
-                M.trace("%s:   %.2f to %.2f s, %s", kind, found.section.start, found.section.stop,
+                M.trace("%s:   %.2f to %.2f s, %s%s", kind, found.section.start, found.section.stop,
+                    found.trimmed and "other sound next to it, " or "",
                     found.certain and "cut like an opening or ending" or "needs a second episode")
                 local section, wanted = found.section, in_place(found.section, kind, duration)
                 if wanted and found.certain then
@@ -453,15 +605,18 @@ local function search(path, kind, siblings, songs)
                     local voted = false
                     for _, vote in ipairs(c.votes) do voted = voted or vote.path == other end
                     if not voted then c.votes[#c.votes + 1] = { path = other, shift = found.shift } end
-                    if #c.votes >= 2 and confirmed(c, kind) then
-                        table.insert(songs, 1, make_song(kind, mine, c.section, found))
-                        return c.section, "episodes"
+                    if #c.votes >= 2 then
+                        local whole = not found.trimmed and confirmed(c, kind)
+                        if whole then table.insert(songs, 1, make_song(kind, mine, c.section, found)) end
+                        if whole or kind == "ed" then return c.section, "episodes" end
                     end
                 end
             end
         end
-        if want >= duration / 2 then break end
-        if stage == 1 and compared == 2 then learn(kind, siblings, songs) end
+        if last then break end
+        local song = compared >= 2 and learn(kind, siblings, songs)
+        hit = song and M.match_song(mine, song, kind, duration)
+        if hit then return hit, "template" end
     end
     return false, "no match"
 end

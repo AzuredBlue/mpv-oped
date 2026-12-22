@@ -148,6 +148,17 @@ function tests.a_song_that_starts_under_the_scene_is_counted_back_from_its_end()
     near(detect.place("ed", { start = 1310.3, stop = 1405.6 }, 1500, cuts(1405.6)).start, 1315.6, 0.3)
 end
 
+function tests.a_start_without_a_gap_is_where_the_episodes_become_the_same()
+    local s = detect.place("op", { start = 97.2, stop = 193 }, 1420, cuts(193), function() return 100.1, nil end)
+    near(s.start, 100.1, 0.01)
+    near(s.stop, 190.1, 0.01)
+end
+
+function tests.silence_before_a_cut_is_not_part_of_the_section()
+    local function loudness(time) return (time > 98 and time < 100.1 or time > 188 and time < 190.1) and 0 or 60 end
+    near(detect.place("ed", { start = 99, stop = 189 }, 1420, loudness).start, 100, 0.5)
+end
+
 function tests.shared_audio_without_cuts_is_not_certain()
     local s, certain = detect.place("op", { start = 300, stop = 370 }, 1420, cuts())
     equal(certain, false)
@@ -155,23 +166,64 @@ function tests.shared_audio_without_cuts_is_not_certain()
     near(s.stop, 370, 1)
 end
 
-function tests.a_known_song_counts_only_as_a_whole()
-    local song = noise(6, 720)
-    local known = { kind = "ed", lead = 0.5, length = 90, items = song }
-    local story = constant(65535, 400)
-    local whole = { start = 1000, loud = {}, items = joined(story, song, story) }
-    local found = detect.match_song(whole, known, "ed", 1400)
-    near(found.start, 1000 + 400 * window.ITEM - 0.5, 0.01)
+-- Loudness values for `count` fingerprint values that sound like music.
+local function levels(seed, count)
+    local out = noise(seed, count * window.LOUD_PER_ITEM)
+    for i, v in ipairs(out) do out[i] = 55 + bit.band(v, 7) end
+    return out
+end
+
+local SONG, STORY = 720, 400 -- values
+local function known(kind)
+    return { kind = kind, lead = 0.5, length = 90, items = noise(6, SONG), loud = levels(6, SONG) }
+end
+
+-- An episode with that song, except for its first `missing` values. `voices` is a list
+-- of { first value, count } in the song at which someone speaks.
+local function episode(missing, voices)
+    local items, loud = noise(6, SONG), levels(6, SONG)
+    local other, scene = noise(8, SONG), levels(8, SONG)
+    for i = 1, missing do items[i] = other[i] end
+    for i = 1, missing * window.LOUD_PER_ITEM do loud[i] = scene[i] - 20 end
+    for _, voice in ipairs(voices or {}) do
+        for i = voice[1] * window.LOUD_PER_ITEM, (voice[1] + voice[2]) * window.LOUD_PER_ITEM do loud[i] = 75 end
+    end
+    return {
+        start = 1000, to_end = true,
+        items = joined(noise(10, STORY), items, noise(11, STORY)),
+        loud = joined(levels(10, STORY), loud, levels(11, STORY)),
+    }
+end
+local AT = 1000 + STORY * window.ITEM - 0.5
+
+function tests.a_known_song_is_placed_by_its_length()
+    local found = detect.match_song(episode(0), known("ed"), "ed", 1190)
+    near(found.start, AT, 0.01)
     near(found.stop - found.start, 90, 0.01)
-    local rest = {}
-    for i = 201, #song do rest[#rest + 1] = song[i] end
-    equal(detect.match_song({ start = 1000, loud = {}, items = joined(story, rest, story) }, known, "ed", 1400), nil)
+end
+
+function tests.an_ending_starts_when_the_last_scene_is_over()
+    local found = detect.match_song(episode(120), known("ed"), "ed", 1190)
+    near(found.start, AT + 0.5 + 120 * window.ITEM, 1)
+    near(found.stop, AT + 90, 0.01)
+end
+
+function tests.an_opening_counts_only_as_a_whole()
+    local early = episode(120)
+    early.start = 0
+    equal(detect.match_song(early, known("op"), "op", 1400), nil)
+end
+
+function tests.an_ending_with_voices_in_the_middle_is_not_skipped()
+    equal(detect.match_song(episode(0, { { 100, 30 }, { 400, 30 } }), known("ed"), "ed", 1190), nil)
 end
 
 function tests.credits_with_a_silent_part_match()
-    local items = joined(noise(6, 720), constant(match.SILENCE, 300), noise(7, 400))
-    local known = { kind = "ed", lead = 0, length = 176, items = items }
-    equal(detect.match_song({ start = 1200, loud = {}, items = items }, known, "ed", 1400) ~= nil, true)
+    local items = joined(noise(6, SONG), constant(match.SILENCE, 300), noise(7, STORY))
+    local loud = joined(levels(6, SONG), constant(0, 300 * window.LOUD_PER_ITEM), levels(7, STORY))
+    local credits = { kind = "ed", lead = 0, length = 176, items = items, loud = loud }
+    local w = { start = 1200, loud = loud, items = items, to_end = true }
+    equal(detect.match_song(w, credits, "ed", 1400) ~= nil, true)
 end
 
 function tests.a_changed_file_gets_a_new_key()
@@ -210,11 +262,12 @@ function tests.what_is_stored_comes_back_and_damage_is_ignored()
     same_items(track.tail.items, w.items)
     same_items(track.tail.loud, w.loud)
 
-    cache.save_songs("show", "ja", { { kind = "ed", lead = 0.4, length = 90, items = noise(1, 50) } })
+    cache.save_songs("show", "ja", { { kind = "ed", lead = 0.4, length = 90, items = noise(1, 50), loud = { 7, 60 } } })
     local songs = cache.songs("show", "ja")
     equal(songs[1].kind, "ed")
     equal(songs[1].lead, 0.4)
     same_items(songs[1].items, noise(1, 50))
+    same_items(songs[1].loud, { 7, 60 })
     equal(#cache.songs("show", "en"), 0)
 
     for _, name in ipairs(utils.readdir(temporary, "files")) do

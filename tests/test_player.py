@@ -257,7 +257,7 @@ class PlayerTest(unittest.TestCase):
         for debug, expected in (("yes", True), ("no", False)):
             output = subprocess.run(
                 ["mpv", "--config-dir=" + self.config, "--script-opts=mpv-oped-debug=" + debug, "--ao=null", "--vo=null",
-                 "--msg-level=all=status", "--end=4", self.files[4]], capture_output=True, text=True,
+                 "--msg-level=all=status", "--keep-open=no", "--end=4", self.files[4]], capture_output=True, text=True,
                 env=dict(os.environ, XDG_CACHE_HOME=os.path.join(self.config, "cache " + debug))).stdout
             for line in ("compared with episode", "chapter OP set"):
                 self.assertEqual(line in output, expected, output)

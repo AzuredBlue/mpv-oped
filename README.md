@@ -79,9 +79,9 @@ without a click.
 
 Known limits:
 
-- An ending is not marked if much of the song plays under a scene, because
-  skipping it would skip the scene. If only its first seconds do, the section
-  starts at the cut. A song that only one episode has is not marked either.
+- An ending with people talking over it is not marked, because skipping it would skip
+  the scene. If only its first part has that, the section starts where the talking
+  ends. A song that only one episode has is not marked either.
 - An opening that starts later than about 10 minutes in is not looked for.
 - If the usual ending song plays in full while the picture goes back to the
   story, that part is skipped too. The sound does not show the difference.
@@ -95,16 +95,20 @@ between jobs nothing else runs.
 
 The second mpv runs `worker.lua`, which
 
-1. decodes the first six or the last four minutes of audio (`decode.lua`);
+1. decodes the first or last few minutes of audio (`decode.lua`);
 2. turns it into a Chromaprint fingerprint, 32 bits for every 0.12 seconds
    (`fingerprint.lua`);
 3. compares it with the openings and endings already known for this show, while
    still decoding, and stops at the first hit (`detect.lua`, `match.lua`);
 4. otherwise compares it with the nearest episodes. A match of a standard length
-   (90 or 60 seconds) between two silent cuts is accepted at once. Anything else
-   needs a second episode that agrees;
-5. widens the search to twelve and eight minutes if nothing was found;
-6. places both ends on the silence around the cuts.
+   (90 or 60 seconds) between two cuts is accepted at once. Anything else needs a
+   second episode that agrees;
+5. widens the search in two steps if nothing was found, up to the first twelve or the
+   last eight minutes;
+6. places both ends on the silence around the cuts, or where the two episodes start
+   and stop sounding the same;
+7. compares how loud the song is in both. A voice on top of it shows as a difference,
+   and an ending is only marked where there is none.
 
 When the current episode is done, it prepares the next one in the same way.
 

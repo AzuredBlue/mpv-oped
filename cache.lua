@@ -17,7 +17,7 @@ local KEEP, KEEP_AUDIO = 120 * 24 * 3600, 3600
 -- Songs kept per show, the most recently used ones.
 local SONGS = 12
 -- First words of the files. A new number makes older entries count as absent.
-local TRACK, SHOW, RESULT = "oped-track-2", "oped-show-3", "oped-result-3"
+local TRACK, SHOW, RESULT = "oped-track-3", "oped-show-4", "oped-result-4"
 
 local folder
 
@@ -91,6 +91,18 @@ local function unpack_items(data, at, count)
     return items, at
 end
 
+local function pack_bytes(list)
+    local out = {}
+    for i = 1, #list do out[i] = string.char(list[i]) end
+    return table.concat(out)
+end
+
+local function unpack_bytes(data, at, count)
+    local list = {}
+    for i = 1, count do list[i] = data:byte(at + i - 1) end
+    return list, at + count
+end
+
 -- Cache name of one audio track of a file, or nil if the file is gone.
 function M.key(path, language, id)
     local info = utils.file_info(path)
@@ -109,10 +121,9 @@ function M.track(key)
         local name, start, items, loud, to_end, body = data:match("^(%a+) (%S+) (%d+) (%d+) (%d)\n()", at)
         items, loud = tonumber(items), tonumber(loud)
         if not name or body + items * 4 + loud - 1 > #data then return nil end
-        local window = { start = tonumber(start), loud = {}, to_end = to_end == "1" }
+        local window = { start = tonumber(start), to_end = to_end == "1" }
         window.items, at = unpack_items(data, body, items)
-        for i = 1, loud do window.loud[i] = data:byte(at + i - 1) end
-        at = at + loud
+        window.loud, at = unpack_bytes(data, at, loud)
         track[name] = window
     end
     return track
@@ -125,7 +136,7 @@ function M.save_track(key, track)
         if w then
             out[#out + 1] = ("%s %.17g %d %d %d\n"):format(name, w.start, #w.items, #w.loud, w.to_end and 1 or 0)
             out[#out + 1] = pack(w.items)
-            for i = 1, #w.loud do out[#out + 1] = string.char(w.loud[i]) end
+            out[#out + 1] = pack_bytes(w.loud)
         end
     end
     write(key .. ".fp", table.concat(out))
@@ -150,18 +161,20 @@ local function show_name(show, language) return M.hash(show .. "|" .. language) 
 
 -- Known openings and endings of a show, most recently used first:
 -- { kind = what it was found as (it can still turn up as the other one),
---   lead = seconds from the start of the section to the first value, length =, items = }
+--   lead = seconds from the start of the section to the first value, length =, items =,
+--   loud = }
 function M.songs(show, language)
     local data = read(show_name(show, language))
     local magic, at = (data or ""):match("^(%S+)\n()")
     if magic ~= SHOW then return {} end
     local songs = {}
     while at <= #data do
-        local kind, lead, length, items, body = data:match("^(%a+) (%S+) (%S+) (%d+)\n()", at)
-        items = tonumber(items)
-        if not kind or body + items * 4 - 1 > #data then return {} end
+        local kind, lead, length, items, loud, body = data:match("^(%a+) (%S+) (%S+) (%d+) (%d+)\n()", at)
+        items, loud = tonumber(items), tonumber(loud)
+        if not kind or body + items * 4 + loud - 1 > #data then return {} end
         local song = { kind = kind, lead = tonumber(lead), length = tonumber(length) }
         song.items, at = unpack_items(data, body, items)
+        song.loud, at = unpack_bytes(data, at, loud)
         songs[#songs + 1] = song
     end
     return songs
@@ -172,8 +185,9 @@ function M.save_songs(show, language, songs)
     while #songs > SONGS do table.remove(songs) end
     local out = { SHOW .. "\n" }
     for _, s in ipairs(songs) do
-        out[#out + 1] = ("%s %.17g %.17g %d\n"):format(s.kind, s.lead, s.length, #s.items)
+        out[#out + 1] = ("%s %.17g %.17g %d %d\n"):format(s.kind, s.lead, s.length, #s.items, #s.loud)
         out[#out + 1] = pack(s.items)
+        out[#out + 1] = pack_bytes(s.loud)
     end
     write(show_name(show, language), table.concat(out))
 end
