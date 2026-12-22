@@ -309,8 +309,31 @@ function tests.the_same_scene_shows_in_the_index()
     near(found.start, 40, 2)
     near(found.stop, 130, 2)
     equal(found.shift, 60)
-    equal(index.same(first, matroska("c.mkv", sizes(5, 1000)), false, 720), nil)
+    equal(found.fit > 0, true)
+    -- Only the first 78 seconds of the scene are searched, but it goes on.
+    found = index.same(second, first, false, 178)
+    near(found.box, 100, 2)
+    near(found.stop, 190, 2)
+    equal(index.same(first, matroska("c.mkv", sizes(5, 1000)), false, 720), false)
     equal(index.same(first, cache.path("missing.mkv"), false, 720), nil)
+
+    -- With a keyframe every two seconds, which are others of the scene in the second file.
+    local function regular(name, list)
+        local pairs_of, times = {}, {}
+        for i = 1, #list / 2 do
+            pairs_of[i], times[i] = list[2 * i - 1] + list[2 * i], 2 * i
+        end
+        return matroska(name, pairs_of, times)
+    end
+    scene = {}
+    for i, v in ipairs(sizes(7, 30)) do -- shots of three seconds
+        for k = 1, 3 do scene[3 * i - 3 + k] = v end
+    end
+    first = regular("d.mkv", joined(sizes(1, 40), scene, sizes(2, 900)))
+    second = regular("e.mkv", joined(sizes(3, 101), scene, sizes(4, 899)))
+    found = index.same(first, second, false, 720)
+    near(found.shift, 61, 1)
+    near(found.box, 40, 8)
 end
 
 function tests.the_index_has_cuts_or_does_not()
@@ -323,14 +346,20 @@ function tests.the_index_has_cuts_or_does_not()
 end
 
 function tests.sections_end_on_cuts()
-    local function snapped(start, stop)
-        local s = index.snap({ start = start, stop = stop }, { 40.3, 130.2, 200.4, 250.1, 250.7 })
+    local function snapped(start, stop, ...)
+        local cuts = select("#", ...) > 0 and { ... } or { 40.3, 130.2, 200.4, 250.1, 250.7 }
+        local s = index.snap({ start = start, stop = stop }, cuts, { 90, 60.05 })
         return ("%.1f %.1f"):format(s.start, s.stop)
     end
     equal(snapped(39.5, 129.4), "40.3 130.2") -- both cuts, at the right distance
     equal(snapped(40, 160.1), "40.3 160.1") -- the others are no cuts
     equal(snapped(38.9, 200.2), "38.9 200.4")
     equal(snapped(250.5, 280), "250.1 280.0") -- the first one at the start
+    -- The nearest of two pairs, even if the audio is a bit short.
+    equal(snapped(1325.1, 1415.0, 1325, 1326.1, 1415, 1416), "1325.0 1415.0")
+    -- One cut is enough for a standard length, and the file can begin with an opening.
+    equal(snapped(20.4, 110.3, 110.0), "20.0 110.0")
+    equal(snapped(0.6, 90.5, 0.6, 90), "0.0 90.0")
 end
 
 function tests.credits_with_a_silent_part_match()

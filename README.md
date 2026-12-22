@@ -114,7 +114,8 @@ The second mpv runs `worker.lua`, which
 6. places both ends on the silence around the cuts, or where the two episodes start
    and stop sounding the same, and then on the exact cut. Most files have it in their
    index. For the others, such as those of streaming services, it looks at the two
-   seconds of video around each end (`frames.lua`);
+   seconds of video around each end (`frames.lua`). If the section has a standard
+   length, a cut at one end places both;
 7. compares how loud the song is in both. A voice on top of it shows as a difference,
    and an ending is only marked where there is none.
 

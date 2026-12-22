@@ -9,8 +9,8 @@ local M = {}
 -- Average change of a pixel from one frame to the next, in percent, and how much more
 -- than in the frames before or after it, that make a cut.
 local CHANGE, MORE = 2.4, 3
--- Seconds before and after a time that are searched.
-local REACH = 1
+-- Seconds before and after a time that are searched, as far as `index.snap` moves an end.
+local REACH = 1.2
 -- Frames before and after it that are compared.
 local AROUND = 6
 local max, min = math.max, math.min

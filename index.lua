@@ -12,20 +12,23 @@ local max, min, sqrt = math.max, math.min, math.sqrt
 
 local M = {}
 
--- Seconds that have to be alike, and their correlation. Of 460 openings, 82% have such a
--- scene in the next episode, and it was the wrong one for 0.6% of them.
-local LENGTH, ALIKE = 60, 0.94
+-- Seconds that have to be alike, and their correlation. Streaming services put a keyframe
+-- every two seconds, whatever the picture shows, so their files only get that close.
+local LENGTH, ALIKE = 75, 0.8
 -- Differences below SAME (as a logarithm) are for the same scene, and none counts more
 -- than MOST. That finds the ends of it: 9 of 10 were less than 8 seconds off.
 local SAME, MOST = 0.12, 0.6
--- Shorter scenes are no opening.
-local SHORTEST = 55
+-- Length of nearly all openings and endings, and how much a scene has to be the same over
+-- that length: the mean of what SAME leaves per second. Above 0, only 1 % of 1900 scenes
+-- in openings and endings were wrong ones.
+local USUAL, FIT = 90, -0.04
 -- Silent credits at the end of a file take this much less than its usual seconds, and
 -- are the same in every episode.
 local EMPTY = 0.8
 -- Seconds that a cut can be away from a time found in the audio, if there is one at both
--- ends of a section with its length between them, and for each end alone.
-local NEAR_BOTH, NEAR = 1, 0.6
+-- ends of a section with its length between them, and for each end alone. OFF is how much
+-- the length can be off.
+local NEAR_BOTH, NEAR, OFF = 1.2, 0.6, 0.12
 -- Cuts per minute in an index that has them. Others have less than 1, and these 10.
 local FEWEST = 3
 -- Everything in front of the first cluster fits in here, apart from attachments.
@@ -160,8 +163,10 @@ local function cuts_of(times)
     return out
 end
 
--- Logarithm of the bytes in every second of a file, or false, and how many seconds there
--- are before silent credits. Kept, since the opening and the ending need it.
+-- Logarithm of the bytes in the two seconds around every second of a file, or false, and
+-- how many seconds there are before silent credits. Shorter times differ where the
+-- keyframes of two files fall differently. `root` has the square roots instead, which are
+-- better for finding a scene. Kept, since the opening and the ending need it.
 local rates = {}
 local function rate_of(path)
     if rates[path] ~= nil then return rates[path] end
@@ -171,14 +176,17 @@ local function rate_of(path)
     local ok, times, positions = pcall(read, file)
     file:close()
     if not ok or not times or #times < 20 then return false end
-    local out, i = {}, 1
-    local last
-    for second = 0, floor(times[#times]) do
-        while i < #times - 1 and times[i + 1] < second do i = i + 1 end
-        local part = max(min((second - times[i]) / (times[i + 1] - times[i]), 1), 0)
-        local position = positions[i] + part * (positions[i + 1] - positions[i])
-        if last then out[#out + 1] = log(max(position - last, 2000)) end
-        last = position
+    local at, i = {}, 1 -- positions every half second
+    local count = floor(times[#times])
+    for half = 0, 2 * count do
+        while i < #times - 1 and times[i + 1] < half / 2 do i = i + 1 end
+        local part = max(min((half / 2 - times[i]) / (times[i + 1] - times[i]), 1), 0)
+        at[half] = positions[i] + part * (positions[i + 1] - positions[i])
+    end
+    local out = { root = {} }
+    for k = 1, count do
+        local bytes = max(at[min(2 * k + 1, 2 * count)] - at[max(2 * k - 3, 0)], 4000)
+        out[k], out.root[k] = log(bytes), sqrt(bytes)
     end
     local sorted = {}
     for k, v in ipairs(out) do sorted[k] = v end
@@ -196,8 +204,9 @@ function M.cuts(path)
     return rate and #rate.cuts > FEWEST * #rate / 60 and rate.cuts or nil
 end
 
--- Moves the ends of a section to the cuts next to them.
-function M.snap(section, cuts)
+-- Moves the ends of a section to the cuts next to them. With one of `lengths`, both ends
+-- are that far apart, so a cut at one of them is enough.
+function M.snap(section, cuts, lengths)
     local function near(time, reach)
         local out = {}
         for _, cut in ipairs(cuts) do
@@ -206,17 +215,33 @@ function M.snap(section, cuts)
         table.sort(out, function(a, b) return abs(a - time) < abs(b - time) end)
         return out
     end
-    local stops = near(section.stop, NEAR_BOTH)
-    for _, start in ipairs(near(section.start, NEAR_BOTH)) do
+    local length, standard = section.stop - section.start, nil
+    for _, usual in ipairs(lengths) do
+        if abs(length - usual) < 0.16 then length, standard = usual, true end
+    end
+    local best, least
+    local function try(start, stop)
+        local moved = abs(start - section.start) + abs(stop - section.stop)
+        if not least or moved < least then best, least = { start = max(start, 0), stop = stop }, moved end
+    end
+    local starts, stops = near(section.start, NEAR_BOTH), near(section.stop, NEAR_BOTH)
+    if section.start <= NEAR_BOTH then starts[#starts + 1] = 0 end
+    for _, start in ipairs(starts) do
         for _, stop in ipairs(stops) do
-            if abs(stop - start - (section.stop - section.start)) <= 0.09 then return { start = start, stop = stop } end
+            if abs(stop - start - length) <= OFF then try(start, stop) end
         end
     end
+    if best then return best end
+    starts, stops = near(section.start, NEAR), near(section.stop, NEAR)
+    if standard then
+        for _, start in ipairs(starts) do try(start, start + length) end
+        for _, stop in ipairs(stops) do try(stop - length, stop) end
+        return best or section
+    end
     -- Audio tends to start late, and an opening can have another cut right after the first.
-    local starts = near(section.start, NEAR)
     return {
         start = #starts > 0 and min(unpack(starts)) or section.start,
-        stop = near(section.stop, NEAR)[1] or section.stop,
+        stop = stops[1] or section.stop,
     }
 end
 
@@ -231,67 +256,79 @@ local function sums(a, from, count, b)
 end
 
 -- The start and the stop of the scene around the seconds that are alike, on the clock of
--- `a`. Counts from `first` to `last`.
+-- `a`, then the start of the usual length that fits best, and how well. Counts from
+-- `first` to `last`.
 local function extent(a, b, from, shift, first, last)
     local list = {}
     for i = 1, LENGTH do list[i] = a[from + i] - b[from + i + shift] end
     table.sort(list)
-    local usual = list[LENGTH / 2]
+    local usual = list[ceil(LENGTH / 2)]
+    local function same(i) return SAME - min(abs(a[i] - b[i + shift] - usual), MOST) end
     -- Moves an end to where most of what is on the way speaks for the same scene.
     local function move(at, way, limit)
         local sum, best, found = 0, 0, 0
         for step = 1, (limit - at) * way do
             local i = way > 0 and at + step or at - step + 1
-            sum = sum + SAME - min(abs(a[i] - b[i + shift] - usual), MOST)
+            sum = sum + same(i)
             if sum > best then best, found = sum, step end
         end
         if found > 0 then return at + way * found end
         sum = 0
         for step = 1, LENGTH / 3 do
             local i = way > 0 and at - step + 1 or at + step
-            sum = sum + SAME - min(abs(a[i] - b[i + shift] - usual), MOST)
+            sum = sum + same(i)
             if sum < best then best, found = sum, step end
         end
         return at - way * found
     end
-    return move(from, -1, first), move(from + LENGTH, 1, last)
+    local box, most
+    local reach = USUAL - LENGTH
+    for start = max(from - reach, first), min(from + reach, last - USUAL) do
+        local sum = 0
+        for i = start + 1, start + USUAL do sum = sum + same(i) end
+        if not most or sum > most then box, most = start, sum end
+    end
+    return move(from, -1, first), move(from + LENGTH, 1, last), box, (most or -USUAL) / USUAL
 end
 
--- A scene that `path` and `other` both have in the first or last `reach` seconds, or nil:
--- { start =, stop =, shift = how much later it is in the other one, alike = 0 to 1,
+-- A scene that `path` and `other` both have in the first or last `reach` seconds, false
+-- if there is none, or nil if the files do not tell:
+-- { start =, stop =, box = where it starts if it has the usual length, shift = how much
+--   later it is in the other one, fit = above 0 if that is surely the same scene,
 --   length =, other_length = of the files }
 function M.same(path, other, at_end, reach)
     local a, b = rate_of(path), rate_of(other)
     if not a or not b then return nil end
-    local n = LENGTH
+    local n, x, y = LENGTH, a.root, b.root
     local first_a, first_b = at_end and max(#a - reach, 0) or 0, at_end and max(#b - reach, 0) or 0
     local count_a, count_b = min(reach, a.used - first_a), min(reach, b.used - first_b)
     if count_a < n or count_b < n then return nil end
-    local sum_a, square_a = sums(a, first_a, count_a), sums(a, first_a, count_a, a)
-    local sum_b, square_b = sums(b, first_b, count_b), sums(b, first_b, count_b, b)
+    local sum_a, square_a = sums(x, first_a, count_a), sums(x, first_a, count_a, x)
+    local sum_b, square_b = sums(y, first_b, count_b), sums(y, first_b, count_b, y)
     local best, at, shift = ALIKE, nil, nil
     for d = n - count_a, count_b - n do
         local product = 0
         local from, to = max(0, -d), min(count_a, count_b - d)
         for i = from + 1, to do
-            product = product + a[first_a + i] * b[first_b + i + d]
+            product = product + x[first_a + i] * y[first_b + i + d]
             local j = i - n
             if j >= from then
-                if j > from then product = product - a[first_a + j] * b[first_b + j + d] end
-                local x, y = sum_a[i] - sum_a[j], sum_b[i + d] - sum_b[j + d]
-                local xx = square_a[i] - square_a[j] - x * x / n
-                local yy = square_b[i + d] - square_b[j + d] - y * y / n
-                local alike = (product - x * y / n) / sqrt(max(xx * yy, 1e-6))
+                if j > from then product = product - x[first_a + j] * y[first_b + j + d] end
+                local mine, theirs = sum_a[i] - sum_a[j], sum_b[i + d] - sum_b[j + d]
+                local xx = square_a[i] - square_a[j] - mine * mine / n
+                local yy = square_b[i + d] - square_b[j + d] - theirs * theirs / n
+                local alike = (product - mine * theirs / n) / sqrt(max(xx * yy, 1e-6))
                 if alike > best then best, at, shift = alike, j, d end
             end
         end
     end
-    if not at then return nil end
-    local first, last = first_a + max(0, -shift), first_a + min(count_a, count_b - shift)
+    if not at then return false end
     shift = first_b - first_a + shift
-    local start, stop = extent(a, b, first_a + at, shift, first, last)
-    if stop - start < SHORTEST then return nil end
-    return { start = start, stop = stop, shift = shift, alike = best, length = #a, other_length = #b }
+    -- The scene can go on outside of the seconds that were searched.
+    local first, last = max(0, -shift), min(a.used, b.used - shift)
+    local start, stop, box, fit = extent(a, b, first_a + at, shift, first, last)
+    if fit < FIT then return false end
+    return { start = start, stop = stop, box = box, shift = shift, fit = fit, length = #a, other_length = #b }
 end
 
 return M

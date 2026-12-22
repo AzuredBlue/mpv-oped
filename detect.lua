@@ -79,9 +79,10 @@ local ALONE = 0.7
 -- songs in long credits. Of 787 endings, that was only true for two wrong ones.
 local PIECE, FAR = 75, 60
 -- Seconds read before and after a scene that index.lua finds. If less than REST is left
--- of the file, that is read too. Other episodes to try that with, and to listen to.
+-- of the file, that is read too. Other episodes to try that with, and to listen to. The
+-- best of the first NEARLY is taken, or at once one that fits by CLEARLY or more.
 local AROUND, REST = 10, 30
-local HINTS, LISTEN = 4, 2
+local HINTS, NEARLY, LISTEN, CLEARLY = 14, 6, 2, 0.05
 -- Of an opening, only this much on the inside of its ends is read, if the scene has the
 -- length of one, give or take PARTS_OFF seconds.
 local INSIDE, PARTS_OFF = 8, 10
@@ -646,8 +647,8 @@ end
 -- same in both episodes, a standard length apart, with a cut on both sides.
 local function ends_match(path, other, scene)
     local start, stop = scene.start, scene.stop
+    if abs(stop - start - STANDARD[1]) > PARTS_OFF then start, stop = scene.box, scene.box + STANDARD[1] end
     local off = stop - start - STANDARD[1]
-    if abs(off) > PARTS_OFF then return nil end
     local first = { min(start, start + off) - AROUND, max(start, start + off) + INSIDE }
     local second = { min(stop, stop - off) - INSIDE, max(stop, stop - off) + AROUND }
     local function parts(path, shift)
@@ -663,64 +664,84 @@ local function ends_match(path, other, scene)
 end
 
 -- Tries the places where the files themselves look the same. Returns the same as
--- search(), or nil if that does not settle it.
+-- search(), or nil if that does not settle it, and then whether no file looks alike.
 local function search_scenes(path, kind, siblings, songs)
     local rules = KINDS[kind]
     local track = tracks[path] or cache.track(key_of(path) or "")
     if track and track[rules.part] then return nil end -- nothing to save
     local mine, mine_from, mine_to, unsure
-    local listened = 0
-    for i = 1, min(HINTS, #siblings) do
-        local other = siblings[i].path
-        local scene = index.same(path, other, rules.part == "tail", rules.windows[#rules.windows])
-        if not scene then
-            M.trace("%s: the file does not look like episode %g", kind, siblings[i].number)
-        elseif listened < LISTEN then
-            M.trace("%s: the file looks like episode %g from %.0f to %.0f s (%.2f)", kind, siblings[i].number,
-                scene.start, scene.stop, scene.alike)
-            local section = kind == "op" and M.hurry and ends_match(path, other, scene)
-            if section then return section, "episodes" end
-            -- One of the ends can be some seconds off.
-            local from, to = scene.start, scene.stop
-            if to - from < STANDARD[1] + 40 then
-                from, to = min(from, to - STANDARD[1]), max(to, from + STANDARD[1])
-            end
-            from, to = from - AROUND, to + AROUND
-            local function till(length, to) return length - to >= REST and to or nil end
-            if not mine or from < mine_from or to > mine_to then
-                local look, known_hit = look_for(songs, kind)
-                mine = read_scene(path, kind, max(from, 0), till(scene.length, to), look, ASK_SONGS)
-                if not mine then return nil end
-                mine_from, mine_to = from, to
-                if not is_episode(tracks[path]) then return false, "not an episode" end
-                local hit = known_hit()
-                if hit then return hit, "template" end
-            end
-            listened = listened + 1
-            local duration = tracks[path].duration
-            local sure
-            local function compare(w)
-                for _, found in ipairs(shared(mine, w, kind, duration)) do
-                    if in_place(found.section, kind, duration) then
-                        if found.certain then sure = found end
-                        return found
-                    end
+    local function listen(sibling, scene)
+        local other = sibling.path
+        M.trace("%s: the file looks like episode %g from %.0f to %.0f s (%+.2f)", kind, sibling.number,
+            scene.start, scene.stop, scene.fit)
+        local section = kind == "op" and M.hurry and ends_match(path, other, scene)
+        if section then return section, "episodes" end
+        -- One of the ends can be some seconds off.
+        local from, to = scene.start, scene.stop
+        if to - from < STANDARD[1] + 40 then
+            from, to = min(from, to - STANDARD[1]), max(to, from + STANDARD[1])
+        end
+        from, to = from - AROUND, to + AROUND
+        local function till(length, to) return length - to >= REST and to or nil end
+        if not mine or from < mine_from or to > mine_to then
+            local look, known_hit = look_for(songs, kind)
+            mine = read_scene(path, kind, max(from, 0), till(scene.length, to), look, ASK_SONGS)
+            if not mine then return nil end
+            mine_from, mine_to = from, to
+            if not is_episode(tracks[path]) then return false, "not an episode" end
+            local hit = known_hit()
+            if hit then return hit, "template" end
+        end
+        local duration = tracks[path].duration
+        local sure
+        local function compare(w)
+            for _, found in ipairs(shared(mine, w, kind, duration)) do
+                if in_place(found.section, kind, duration) then
+                    if found.certain then sure = found end
+                    return found
                 end
             end
-            local there = max(from + scene.shift, 0)
-            local theirs = read_scene(other, kind, there, till(scene.other_length, to + scene.shift), function(w)
-                return compare(w) and sure
-            end, ASK_EPISODES)
-            local found = sure or theirs and compare(theirs)
-            if sure then
-                table.insert(songs, 1, make_song(kind, mine, sure.section, sure))
-                return sure.section, "episodes"
-            elseif found and kind == "ed" then
-                if unsure and candidate_for(unsure, found.section) == unsure[1] then return unsure[1].section, "episodes" end
-                unsure = unsure or { { section = found.section, votes = {} } }
-            end
+        end
+        local there = max(from + scene.shift, 0)
+        local theirs = read_scene(other, kind, there, till(scene.other_length, to + scene.shift), function(w)
+            return compare(w) and sure
+        end, ASK_EPISODES)
+        local found = sure or theirs and compare(theirs)
+        if sure then
+            table.insert(songs, 1, make_song(kind, mine, sure.section, sure))
+            return sure.section, "episodes"
+        elseif found and kind == "ed" then
+            if unsure and candidate_for(unsure, found.section) == unsure[1] then return unsure[1].section, "episodes" end
+            unsure = unsure or { { section = found.section, votes = {} } }
         end
     end
+
+    local listened, unlike, later = 0, 0, {}
+    local function listen_later()
+        table.sort(later, function(a, b) return a.scene.fit > b.scene.fit end)
+        for _, one in ipairs(later) do
+            if listened == LISTEN then break end
+            listened = listened + 1
+            local section, how = listen(one.sibling, one.scene)
+            if section ~= nil then return section, how end
+        end
+        later = {}
+    end
+    for i, sibling in ipairs(siblings) do
+        if i > HINTS or listened == LISTEN then break end
+        local scene = index.same(path, sibling.path, rules.part == "tail", rules.windows[#rules.windows])
+        if scene and (i <= NEARLY or scene.fit > 0) then
+            later[#later + 1] = { sibling = sibling, scene = scene }
+        else
+            if scene == false then unlike = unlike + 1 end
+            M.trace("%s: the file does not look like episode %g", kind, sibling.number)
+        end
+        if i >= NEARLY or i == #siblings or scene and scene.fit > CLEARLY then
+            local section, how = listen_later()
+            if section ~= nil then return section, how end
+        end
+    end
+    return nil, unlike == min(HINTS, #siblings)
 end
 
 -- Returns the section and what settled it. Updates the list of songs.
@@ -735,7 +756,7 @@ local function search(path, kind, siblings, songs)
         end
         return section, how
     end
-    local rules = KINDS[kind]
+    local rules, unlike = KINDS[kind], how
     local candidates = {} -- sections that are not certain yet, with who shares them
     local covered = {} -- the same music with voices on it, in this or in another episode
     -- How far from the start or the end of the episode those reach.
@@ -764,11 +785,12 @@ local function search(path, kind, siblings, songs)
 
         -- When the show's usual song is known and not here, only a new one is left to
         -- find. Some neighbour has that not much later than usual, so the wide window of
-        -- all of them is not worth reading.
+        -- all of them is not worth reading. The same goes if no file looks alike: of 1650
+        -- sections, 4 were outside of the normal window then.
         local known = false
         for _, song in ipairs(songs) do known = known or song.kind == kind end
         local last = stage == #rules.windows or want >= duration / 2
-        local reach = min(known and rules.windows[NORMAL] * 4 / 3 or want, duration / 2)
+        local reach = min((known or unlike) and rules.windows[NORMAL] * 4 / 3 or want, duration / 2)
         -- The usual ending is as far from the end everywhere.
         if kind == "ed" then reach = min(reach, want) end
         local compared = min(EPISODES[stage], #siblings)
@@ -906,7 +928,7 @@ function M.find(path, kind)
     if section == nil then return nil, how end
     if section then
         local track = tracks[path]
-        section = index.snap(section, index.cuts(path) or frames.cuts(path, section))
+        section = index.snap(section, index.cuts(path) or frames.cuts(path, section), STANDARD)
         if nothing_follows(track.tail, section.stop, track.duration) then section.stop = track.duration end
         if kind == "ed" and is_piece(section, track.duration) then section, how = false, "only a piece of the song" end
     end
