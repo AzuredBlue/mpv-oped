@@ -41,8 +41,16 @@ local function work()
     return { [job] = section, how = how, decoded = decoded }
 end
 
+-- What detect.lua reports on the way, shown by main.lua.
+local trace = {}
+require("detect").trace = function(text, ...)
+    trace[#trace + 1] = ("%5.2f s  "):format(mp.get_time()) .. text:format(...)
+end
+
 if mp.get_property("platform") == "windows" then pcall(lower_disk_priority) end
 local ok, result = xpcall(work, debug.traceback)
-io.stdout:write((utils.format_json(ok and result or { error = result })), "\n")
+result = ok and result or { error = result }
+result.trace = trace
+io.stdout:write((utils.format_json(result)), "\n")
 io.stdout:flush()
 mp.commandv("quit")

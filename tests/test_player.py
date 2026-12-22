@@ -42,8 +42,12 @@ def episode_audio(number, opening, ending):
     return bytes(audio[: DURATION * RATE * 2])
 
 
-def make_episode(folder, number, chapters=None, tracks=("jpn",)):
+def make_episode(folder, number, chapters=None, tracks=("jpn",), cards=None):
+    """With `cards`, there is only a jingle and silence from that time on."""
     codec, opening, ending = EPISODES[number]
+    audio = episode_audio(number, opening, ending)
+    if cards:
+        audio = (audio[: int(cards * RATE) * 2] + bytes(RATE * 2) + music("jingle", 3)).ljust(len(audio), b"\0")
     path = os.path.join(folder, f"[Group] Test Show - {number:02} (1080p) [ABCD{number:04}].mkv")
     command = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=0x203040:s=320x180:r=5:d={DURATION}",
                "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "-"]
@@ -59,7 +63,7 @@ def make_episode(folder, number, chapters=None, tracks=("jpn",)):
         maps += [f"-metadata:s:a:{i}", f"language={lang}"]
     rate = ["-ar", "48000"] if codec != "flac" else []
     subprocess.run([*command, *maps, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", codec, *rate, path],
-                   input=episode_audio(number, opening, ending), check=True)
+                   input=audio, check=True)
     return path
 
 
@@ -229,21 +233,34 @@ class PlayerTest(unittest.TestCase):
         self.click(player, 1160, 595)  # the button is gone
         player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 3)
 
-    def test_button_hides_and_returns(self):
+    def test_button_only_shows_for_the_first_seconds(self):
         player = self.play("--script-opts=mpv-oped-button_time=1", self.files[4])
         player.wait_chapters("OP", "Episode", "ED", "Episode")
         player.command("mouse", 300, 300)
         player.seek(100)
-        time.sleep(1.8)
-        player.command("keydown", "MBTN_LEFT")
-        player.command("keyup", "MBTN_LEFT")
-        before = player.get("user-data/clicks")
-        # Hidden: nothing is drawn, so nothing may be clickable.
-        self.assertFalse(self.button_drawn(player))
-        player.command("mouse", 320, 300)
         time.sleep(0.4)
         self.assertTrue(self.button_drawn(player))
-        self.assertEqual(player.get("user-data/clicks"), before)
+        player.command("mouse", 1160, 595)  # on its way to a click
+        time.sleep(1.1)
+        self.assertTrue(self.button_drawn(player))
+        time.sleep(1.5)  # but the cursor stays there
+        self.assertFalse(self.button_drawn(player))
+        # Hidden: moving the mouse does not bring it back, and nothing is clickable.
+        self.click(player, 1150, 590)
+        player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 1)
+        time.sleep(0.4)
+        self.assertFalse(self.button_drawn(player))
+        player.command("keypress", "ENTER")
+        player.wait_time(185, 188)
+
+    def test_debug_lines(self):
+        for debug, expected in (("yes", True), ("no", False)):
+            output = subprocess.run(
+                ["mpv", "--config-dir=" + self.config, "--script-opts=mpv-oped-debug=" + debug, "--ao=null", "--vo=null",
+                 "--msg-level=all=status", "--end=4", self.files[4]], capture_output=True, text=True,
+                env=dict(os.environ, XDG_CACHE_HOME=os.path.join(self.config, "cache " + debug))).stdout
+            for line in ("compared with episode", "chapter OP set"):
+                self.assertEqual(line in output, expected, output)
 
     def button_drawn(self, player):
         shot = os.path.join(self.base, "shot.png")
@@ -324,6 +341,29 @@ class PlayerTest(unittest.TestCase):
         player.seek(60)  # "Credits End" is not a section
         time.sleep(0.4)
         self.assertFalse(self.button_drawn(player))
+
+    def test_netflix_chapters_and_silent_credits(self):
+        folder = os.path.join(self.base, "netflix", "Test Show")
+        os.makedirs(folder, exist_ok=True)
+        make_episode(folder, 2, cards=390)
+        path = make_episode(folder, 4, [(0, "Scene 1"), (95.7, "Intro"), (182.7, "Scene 3"), (290.5, "Credits")], cards=380.5)
+        found = self.work("ed", path)
+        self.assertEqual(found["how"], "episodes")
+        self.assertAlmostEqual(found["ed"]["start"], 290.5, delta=0.5)
+        self.assertAlmostEqual(found["ed"]["stop"], DURATION, delta=0.1)
+        player = self.play(path, self.files[5])
+        chapters = player.wait_chapters("Scene 1", "OP (Intro)", "Scene 3", "ED (Credits)")
+        self.assertAlmostEqual(chapters["Scene 32"], 185.7, delta=0.01)
+        player.seek(100)
+        time.sleep(0.2)
+        player.command("keypress", "ENTER")
+        player.wait_time(185, 188)
+        player.seek(295)
+        time.sleep(0.2)
+        with open(player.log) as log:
+            self.assertNotIn("mpv_oped] op:", log.read())
+        player.command("keypress", "ENTER")
+        player.wait("the next file", lambda: player.get("playlist-pos") == 1)
 
     def test_other_chapters_are_kept(self):
         folder = os.path.join(self.base, "merged", "Test Show")

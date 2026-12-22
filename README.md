@@ -24,8 +24,8 @@ some seconds per episode, still in the background.
 ## Use
 
 While an opening or ending plays, there is a button at the bottom right. Click it
-or press Enter to jump to the end of the section. The button hides after a few
-seconds and comes back when the mouse moves.
+or press Enter to jump to the end of the section. The button only shows for the first
+seconds; Enter works until the section ends.
 
 An ending that runs to the end of the file skips to the next playlist item.
 
@@ -43,6 +43,7 @@ Options go into `script-opts/mpv-oped.conf`:
 | `button_time` | `6` | Seconds until the button hides |
 | `button_bottom` | `16.5` | Height of the button above the bottom edge, in percent of the window. Raise it if your controls cover the button |
 | `mpv_path` | | mpv to listen with, if the running one cannot be found |
+| `debug` | `no` | Say on the console what the script is doing |
 
 A key set in `input.conf` wins over `skip_key`. To bind the skip there instead:
 
@@ -64,6 +65,11 @@ without a click.
 
 - **Named chapters**: the button uses them. If the OP or ED is among them, nothing
   is analysed.
+- **Netflix chapters** (`Scene 1`, `Intro`, `Scene 3`, `Credits`): `Intro` is the
+  opening there if it is as long as one. The ending is still looked for, because
+  `Credits` is not always in the right place.
+- **Silent credits for the dubs** after the ending belong to the ending, so skipping
+  it goes to the next episode. If there is a scene in between, it goes to the scene.
 - **Other chapters** are kept. The new ones are added between them, or put on
   them if they mark the same cut.
 - **Nothing to compare with**: films, single files and network streams are left
@@ -108,7 +114,7 @@ file is fingerprinted once; a changed file is noticed by its size and date. The
 known songs of a show stay, so new episodes work after the old ones are deleted.
 Deleting the folder resets everything.
 
-If something does not work, run `mpv --msg-level=mpv_oped=v FILE`.
+If something does not work, set `debug=yes`, or run `mpv --msg-level=mpv_oped=v FILE`.
 
 ## Tests
 
