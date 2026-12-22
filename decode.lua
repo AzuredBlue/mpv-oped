@@ -8,6 +8,9 @@ local utils = require "mp.utils"
 local M = {}
 
 local RATE = 11025
+-- Seconds of digital silence at the start of a part that make the seek suspicious.
+local LATE = 5
+local max = math.max
 local on_windows = mp.get_property("platform") == "windows"
 -- Codes and names of a language, the first being the one used here.
 local LANGUAGES = {
@@ -42,22 +45,20 @@ function M.setup()
     }) do
         mp.set_property(name, value)
     end
+    mp.add_hook("on_preloaded", 50, function() end) -- see run
 end
 
 local count = 0
 
 -- Plays one part. Returns its { language =, duration = }, or nil when the file has
 -- no track that fits.
-local function run(path, pick, by_id, start, length, sink)
+local function run(path, pick, by_id, start, length, sink, demuxer)
     count = count + 1
     local pcm = cache.path(("%d-%d.pcm"):format(utils.getpid(), count))
     mp.set_property("ao-pcm-file", pcm)
     mp.set_property("start", ("%.6f"):format(start))
     mp.set_property("length", length and ("%.6f"):format(length) or "none")
-    -- Some tracks start later than the file. Silence in front of them keeps the
-    -- times right.
-    mp.set_property("af", start >= 0 and ("format=channels=mono:srate=%d:format=s16,lavfi=[aresample=first_pts=%.0f]")
-        :format(RATE, start * RATE) or "")
+    mp.set_property("demuxer", demuxer)
     mp.set_property("aid", by_id and pick.id or "auto")
     mp.set_property("alang", pick.language ~= "" and spellings(pick.language) or "")
     mp.commandv("loadfile", path)
@@ -78,7 +79,14 @@ local function run(path, pick, by_id, start, length, sink)
         else
             if file then file:seek("cur", 0) end -- allows reading on after the end
             local event = mp.wait_event(0.005)
-            if event.event == "file-loaded" then
+            if event.event == "hook" then
+                -- The file is open, but nothing has been decoded yet. Tracks and seeks
+                -- can start late. Silence in front of them keeps the times right.
+                local from = start < 0 and max(mp.get_property_number("duration", 0) + start, 0) or start
+                mp.set_property("af", ("format=channels=mono:srate=%d:format=s16,lavfi=[aresample=first_pts=%.0f]")
+                    :format(RATE, from * RATE))
+                mp.raw_hook_continue(event.hook_id)
+            elseif event.event == "file-loaded" then
                 local language = M.language(mp.get_property("current-tracks/audio/lang"))
                 local duration = mp.get_property_number("duration", 0)
                 if mp.get_property("current-tracks/audio/id") and duration > 0
@@ -103,13 +111,31 @@ local function run(path, pick, by_id, start, length, sink)
     return meta
 end
 
+-- Like run. In some Matroska files the index sends mpv minutes too far when it plays
+-- no video. FFmpeg's reader finds the right place, but takes longer to open a file.
+local function run_checked(path, pick, by_id, start, length, sink)
+    local silence, count, sound = {}, 0, false
+    local meta = run(path, pick, by_id, start, length, function(meta, data)
+        if not sound and start ~= 0 then
+            silence[#silence + 1] = data
+            count = count + #data
+            if not data:find("[^%z]") then return count > LATE * RATE * 2 end
+            data = table.concat(silence)
+        end
+        sound = true
+        return sink(meta, data)
+    end, "")
+    if not meta or sound then return meta end
+    return run(path, pick, by_id, start, length, sink, "lavf")
+end
+
 -- Decodes from `start` (negative counts from the end) for `length` seconds or to
 -- the end. `sink` gets 11025 Hz mono samples and returns true to stop early. `pick`
 -- is the audio track to take: `id` if that has the right language, else the file's
 -- own track in `language`.
 function M.decode(path, pick, start, length, sink)
-    local meta = pick.id and run(path, pick, true, start, length, sink)
-    if not meta and (not pick.id or pick.language ~= "") then meta = run(path, pick, false, start, length, sink) end
+    local meta = pick.id and run_checked(path, pick, true, start, length, sink)
+    if not meta and (not pick.id or pick.language ~= "") then meta = run_checked(path, pick, false, start, length, sink) end
     if meta then return meta end
     return nil, "no matching audio in the part that was read"
 end
