@@ -1,0 +1,15 @@
+[package]
+name = "oped"
+version = "0.1.0"
+edition = "2024"
+description = "Finds the opening and ending of local anime episodes for mpv"
+license = "MIT"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 2
