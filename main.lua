@@ -20,7 +20,19 @@ local o = {
 }
 require("mp.options").read_options(o, "mpv-oped")
 
-local LABEL = { op = "Skip Opening", ed = "Skip Ending" }
+local LABEL = {
+    op = "Skip Opening", ed = "Skip Ending", credits = "Skip Credits", preview = "Skip Preview", ad = "Skip Ad",
+}
+local AUTO_SKIP = { op = o.auto_skip_op, ed = o.auto_skip_ed, credits = o.auto_skip_ed }
+-- Chapter titles that stand for a section, in lower case.
+local NAMES = {
+    { "op", "^op%f[%A]", " op$", "^opening", "^netflix intro" },
+    { "ed", "^ed%f[%A]", " ed$", "^ending", "^credits start" },
+    { "credits", "^credits" },
+    { "preview", "preview$" },
+    { "ad", "^bumpers", " ad$", "^bilibili" },
+}
+-- Titles of the chapters made here.
 local TITLE = { op = "OP", ed = "ED" }
 -- Films have no OP, and clips are too short for one.
 local MIN_DURATION, MAX_DURATION = 240, 4200
@@ -113,31 +125,27 @@ end
 
 local function kind_of(title)
     title = (title or ""):lower()
-    for kind, names in pairs({
-        op = { "op", "opening" },
-        ed = { "ed", "ending", "credits start" },
-    }) do
-        for _, name in ipairs(names) do
-            -- "OP", "OP 2", "Opening Credits", but not "Operation"
-            if title:match("^" .. name .. "%d*$") or title:match("^" .. name .. "%d*%A") then
-                return kind
-            end
+    if title:match(" end$") then return nil end -- "Credits End" is where the story goes on
+    for _, names in ipairs(NAMES) do
+        for i = 2, #names do
+            if title:match(names[i]) then return names[1] end
         end
     end
 end
 
--- Sections that the file itself has marked.
+-- Sections that the file itself has marked, and whether an OP or ED is among them.
 local function named_sections()
-    local found = {}
+    local found, complete = {}, false
     local list = mp.get_property_native("chapter-list") or {}
     for i, chapter in ipairs(list) do
         local kind = kind_of(chapter.title)
         if kind then
             local stop = list[i + 1] and list[i + 1].time or file.duration
             found[#found + 1] = { kind = kind, start = chapter.time, stop = stop }
+            complete = complete or TITLE[kind] ~= nil
         end
     end
-    return found
+    return found, complete
 end
 
 -- Adds chapters for a section and keeps every chapter that is already there. The
@@ -355,9 +363,9 @@ end
 local function enter(section)
     leave()
     active = section
-    if o["auto_skip_" .. section.kind] and not section.skipped then
+    if AUTO_SKIP[section.kind] and not section.skipped then
         section.skipped = true -- once, so that going back to watch it works
-        mp.osd_message(section.kind == "op" and "Skipped opening" or "Skipped ending")
+        mp.osd_message((LABEL[section.kind]:gsub("Skip", "Skipped")))
         skip()
         return
     end
@@ -377,6 +385,7 @@ local function update()
     local time = file and mp.get_property_number("time-pos")
     if not time then return end
     local now
+    -- Found sections come last and win over a chapter around them, such as credits.
     for _, section in ipairs(file.sections) do
         if time >= section.start - 0.1 and time < section.stop - 0.1 then now = section end
     end
@@ -436,11 +445,10 @@ mp.register_event("file-loaded", function()
     local duration = mp.get_property_number("duration", 0)
     if duration <= 0 then return end
     file = { duration = duration, sections = {}, missing = { op = true, ed = true } }
-    file.sections = named_sections()
-    if #file.sections > 0 then
-        update()
-        return
-    end
+    local complete
+    file.sections, complete = named_sections()
+    update()
+    if complete then return end
     local path = local_path()
     local audio = mp.get_property_native("current-tracks/audio")
     if not path or not audio or duration < MIN_DURATION or duration > MAX_DURATION then return end

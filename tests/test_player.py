@@ -305,6 +305,25 @@ class PlayerTest(unittest.TestCase):
         time.sleep(0.3)
         player.command("keypress", "ENTER")
         player.wait_time(389.9, 392)
+        player.command("keypress", "ENTER")
+        player.wait("the end", lambda: player.get("eof-reached"))
+
+    def test_named_credits_and_preview(self):
+        folder = os.path.join(self.base, "credits", "Test Show")
+        os.makedirs(folder, exist_ok=True)
+        make_episode(folder, 5)
+        player = self.play(make_episode(folder, 4, [(0, "Intro"), (20, "Episode Preview"), (50, "Credits End"),
+                                                    (290.3, "Credits"), (400, "Next Episode Preview")]))
+        player.wait_chapters("Intro", "Episode Preview", "Credits End", "OP", "Episode", "ED (Credits)", "Episode",
+                             "Next Episode Preview")
+        for start, stop in ((25, 50), (300, 380), (385, 400)):
+            player.seek(start)
+            time.sleep(0.3)
+            player.command("keypress", "ENTER")
+            player.wait_time(stop - 0.1, stop + 2)
+        player.seek(60)  # "Credits End" is not a section
+        time.sleep(0.4)
+        self.assertFalse(self.button_drawn(player))
 
     def test_other_chapters_are_kept(self):
         folder = os.path.join(self.base, "merged", "Test Show")

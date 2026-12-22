@@ -29,13 +29,16 @@ seconds and comes back when the mouse moves.
 
 An ending that runs to the end of the file skips to the next playlist item.
 
+The button also shows on chapters that the file itself names as an opening, ending,
+credits, preview or ad, such as `OP`, `Ending`, `Credits` or `Next Episode Preview`.
+
 Options go into `script-opts/mpv-oped.conf`:
 
 | Option | Default | |
 |---|---|---|
 | `skip_key` | `ENTER` | Key that skips, only taken during a section. Empty for none |
 | `auto_skip_op` | `no` | Skip openings without asking |
-| `auto_skip_ed` | `no` | Skip endings without asking |
+| `auto_skip_ed` | `no` | Skip endings and credits without asking |
 | `button` | `yes` | Show the button |
 | `button_time` | `6` | Seconds until the button hides |
 | `button_bottom` | `16.5` | Height of the button above the bottom edge, in percent of the window. Raise it if your controls cover the button |
@@ -52,14 +55,15 @@ controls at all.
 
 Scripts that skip chapters by name also see the chapters made here.
 `chapterskip.lua`, for example, skips everything that starts with "OP" by
-default, so the opening is gone before the button shows. Use one of the two:
-remove `opening` from the `skip` option of `chapterskip`, or remove that script
-and use `auto_skip_op`.
+default, so the opening is gone before the button shows. This script knows the same
+chapter names, except for prologues and intros, which are often part of the story,
+so `chapterskip.lua` can be removed. Use `auto_skip_op` to go on skipping openings
+without a click.
 
 ## What it does with a file
 
-- **Named chapters**: if the file already marks its OP or ED, nothing is analysed.
-  The button uses those chapters.
+- **Named chapters**: the button uses them. If the OP or ED is among them, nothing
+  is analysed.
 - **Other chapters** are kept. The new ones are added between them, or put on
   them if they mark the same cut.
 - **Nothing to compare with**: films, single files and network streams are left
