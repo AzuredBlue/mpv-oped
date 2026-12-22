@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""End-to-end tests: the installed folder in a real mpv, with generated episodes.
+
+    ./build.sh && python3 tests/test_player.py [-k part-of-a-test-name]
+
+Needs ffmpeg and a display. mpv windows open and close while it runs. Nothing
+outside a temporary folder is read or written.
+"""
+import json, math, os, random, shutil, signal, socket, struct, subprocess, sys, tempfile, time, unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FOLDER = os.path.join(ROOT, "dist", "mpv-oped")
+RATE = 16000
+DURATION = 420
+# name: codec, start of the opening, start of the ending (None: not there)
+EPISODES = {
+    1: ("aac", None, 326.0),        # no opening
+    2: ("libopus", 0.0, 300.0),
+    3: ("flac", 41.3, 330.0),       # the ending runs to the end of the file
+    4: ("ac3", 95.7, 290.5),
+    5: ("eac3", 12.0, 310.0),
+}
+NOTES = [
+    struct.pack("<4000h", *(int(6000 * math.sin(2 * math.pi * f * i / RATE) * min(1, i / 200, (4000 - i) / 200)
+                                + 3000 * math.sin(3 * math.pi * f * i / RATE)) for i in range(4000)))
+    for f in (110 * 2 ** (k / 12) for k in range(40))
+]
+
+
+def music(seed, seconds):
+    """A tune of quarter-second notes that is the same for the same seed."""
+    notes = random.Random(seed)
+    return b"".join(notes.choice(NOTES) for _ in range(math.ceil(seconds * 4)))[: int(seconds * RATE) * 2]
+
+
+def episode_audio(number, opening, ending):
+    audio = bytearray(music(f"story {number}", DURATION))
+    for name, start in (("opening", opening), ("ending", ending)):
+        if start is not None:
+            a = int(start * RATE) * 2
+            section = bytes(8000) + music(name, 89.5) + bytes(8000)
+            audio[a : a + int(90 * RATE) * 2] = section[: int(90 * RATE) * 2]
+    return bytes(audio[: DURATION * RATE * 2])
+
+
+def make_episode(folder, number, chapters=None, tracks=("jpn",)):
+    codec, opening, ending = EPISODES[number]
+    path = os.path.join(folder, f"[Group] Test Show - {number:02} (1080p) [ABCD{number:04}].mkv")
+    command = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=0x203040:s=320x180:r=5:d={DURATION}",
+               "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "-"]
+    maps = ["-map", "0:v"] + ["-map", "1:a"] * len(tracks)
+    if chapters:
+        meta = path + ".txt"
+        with open(meta, "w") as f:
+            f.write(";FFMETADATA1\n")
+            for (start, title), (end, _) in zip(chapters, chapters[1:] + [(DURATION, "")]):
+                f.write(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={int(start*1000)}\nEND={int(end*1000)}\ntitle={title}\n")
+        command += ["-i", meta, "-map_chapters", "2"]
+    for i, lang in enumerate(tracks):
+        maps += [f"-metadata:s:a:{i}", f"language={lang}"]
+    rate = ["-ar", "48000"] if codec != "flac" else []
+    subprocess.run([*command, *maps, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", codec, *rate, path],
+                   input=episode_audio(number, opening, ending), check=True)
+    return path
+
+
+class Mpv:
+    def __init__(self, config, *args):
+        self.folder = tempfile.mkdtemp(prefix="oped-ipc-")
+        address = os.path.join(self.folder, "socket")
+        self.log = os.path.join(self.folder, "log")
+        self.process = subprocess.Popen(
+            ["mpv", "--config-dir=" + config, "--input-ipc-server=" + address, "--log-file=" + self.log,
+             "--msg-level=all=no", *args],
+            env=dict(os.environ, XDG_CACHE_HOME=os.path.join(config, "cache")))
+        self.socket = socket.socket(socket.AF_UNIX)
+        while True:
+            try:
+                self.socket.connect(address)
+                break
+            except OSError:
+                time.sleep(0.005)
+        self.lines = self.socket.makefile("r")
+        self.count = 0
+
+    def command(self, *args):
+        self.count += 1
+        self.socket.sendall((json.dumps({"command": args, "request_id": self.count}) + "\n").encode())
+        for line in self.lines:
+            reply = json.loads(line)
+            if reply.get("request_id") == self.count and "error" in reply:
+                return reply.get("data")
+
+    def get(self, name):
+        return self.command("get_property", name)
+
+    def wait(self, what, condition, timeout=20):
+        end = time.time() + timeout
+        while time.time() < end:
+            value = condition()
+            if value:
+                return value
+            time.sleep(0.02)
+        raise AssertionError("timed out waiting for " + what)
+
+    def wait_time(self, low, high):
+        return self.wait(f"a position in {low}-{high}", lambda: low <= (self.get("time-pos") or -1) <= high)
+
+    def chapters(self):
+        return [(c["title"], c["time"]) for c in self.get("chapter-list") or []]
+
+    def wait_chapters(self, *titles):
+        self.wait(f"chapters {titles}, got {self.chapters()}", lambda: [t for t, _ in self.chapters()] == list(titles))
+        return dict((f"{t}{i}", s) for i, (t, s) in enumerate(self.chapters()))
+
+    def seek(self, to):
+        self.command("seek", to, "absolute+exact")
+        self.wait_time(to - 0.2, to + 1)
+
+    def close(self):
+        if self.process.poll() is None:
+            self.command("quit")
+            self.process.wait(10)
+        self.socket.close()
+        shutil.rmtree(self.folder)
+
+
+class PlayerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.base = tempfile.mkdtemp(prefix="oped-test-")
+        cls.show = os.path.join(cls.base, "Test Show")
+        os.mkdir(cls.show)
+        cls.files = {n: make_episode(cls.show, n) for n in EPISODES}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.base)
+
+    def setUp(self):
+        self.players = []
+        self.config = tempfile.mkdtemp(prefix="config-", dir=self.base)
+        shutil.copytree(FOLDER, os.path.join(self.config, "scripts", "mpv-oped"))
+        with open(os.path.join(self.config, "mpv.conf"), "w") as f:
+            f.write("ao=null\nosc=no\nkeep-open=yes\ngeometry=1280x720\n")
+        # Stands in for any other script that uses the left button.
+        with open(os.path.join(self.config, "scripts", "clicks.lua"), "w") as f:
+            f.write('local n = 0\nmp.add_key_binding("MOUSE_BTN0", "click", function(e)\n'
+                    'if e.event == "down" then n = n + 1; mp.set_property_native("user-data/clicks", n) end\n'
+                    'end, {complex = true})\n')
+
+    def tearDown(self):
+        for player in self.players:
+            player.close()
+
+    def play(self, *args):
+        self.players.append(Mpv(self.config, *args))
+        return self.players[-1]
+
+    def helper(self, *args):
+        cache = os.path.join(self.config, "cache", "mpv", "mpv-oped")
+        out = subprocess.run([os.path.join(FOLDER, "oped"), args[0], "--cache", cache, *args[1:]],
+                             capture_output=True, text=True).stdout
+        return json.loads(out)
+
+    def click(self, player, x, y):
+        player.command("mouse", x, y)
+        time.sleep(0.1)
+        player.command("keydown", "MBTN_LEFT")
+        player.command("keyup", "MBTN_LEFT")
+
+    def test_every_codec_and_position(self):
+        for number, (codec, opening, ending) in EPISODES.items():
+            for kind, truth in (("op", opening), ("ed", ending)):
+                with self.subTest(codec=codec, kind=kind):
+                    found = self.helper(kind, "--lang", "ja", self.files[number])[kind]
+                    if truth is None:
+                        self.assertFalse(found)
+                    else:
+                        self.assertAlmostEqual(found["start"], truth, delta=0.5)
+                        self.assertAlmostEqual(found["end"], truth + 90, delta=0.5)
+
+    def test_chapters_then_cached(self):
+        player = self.play(self.files[4])
+        chapters = player.wait_chapters("OP", "Episode", "ED", "Episode")
+        self.assertAlmostEqual(chapters["OP0"], 95.7, delta=0.5)
+        self.assertAlmostEqual(chapters["Episode1"], 185.7, delta=0.5)
+        self.assertAlmostEqual(chapters["ED2"], 290.5, delta=0.5)
+        self.assertAlmostEqual(chapters["Episode3"], 380.5, delta=0.5)
+        player.close()
+        self.players.clear()
+        player = self.play("--pause", self.files[4])
+        player.wait_chapters("OP", "Episode", "ED", "Episode")
+        with open(player.log) as log:
+            replies = [line for line in log if '"ms"' in line]
+        self.assertIn("cached:", replies[0])
+        self.assertFalse([line for line in replies if "] op:" in line or "] ed:" in line])
+
+    def test_button_click_and_other_clicks(self):
+        player = self.play(self.files[4])
+        player.wait_chapters("OP", "Episode", "ED", "Episode")
+        self.click(player, 1160, 595)  # not in a section: no button there
+        player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 1)
+        player.seek(100)
+        time.sleep(0.4)
+        self.click(player, 400, 300)  # in the section, beside the button
+        player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 2)
+        self.assertLess(player.get("time-pos"), 110)
+        self.click(player, 1160, 595)
+        player.wait_time(185, 188)
+        self.assertEqual(player.get("user-data/clicks"), 2)
+        self.click(player, 1160, 595)  # the button is gone
+        player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 3)
+
+    def test_button_hides_and_returns(self):
+        player = self.play("--script-opts=mpv-oped-button_time=1", self.files[4])
+        player.wait_chapters("OP", "Episode", "ED", "Episode")
+        player.command("mouse", 300, 300)
+        player.seek(100)
+        time.sleep(1.8)
+        player.command("keydown", "MBTN_LEFT")
+        player.command("keyup", "MBTN_LEFT")
+        before = player.get("user-data/clicks")
+        # Hidden: nothing is drawn, so nothing may be clickable.
+        self.assertFalse(self.button_drawn(player))
+        player.command("mouse", 320, 300)
+        time.sleep(0.4)
+        self.assertTrue(self.button_drawn(player))
+        self.assertEqual(player.get("user-data/clicks"), before)
+
+    def button_drawn(self, player):
+        shot = os.path.join(self.base, "shot.png")
+        player.command("screenshot-to-file", shot, "window")
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", shot, "-vf", "crop=160:50:1080:570", "-f", "rawvideo",
+                              "-pix_fmt", "gray", "-"], capture_output=True).stdout
+        return max(raw) - min(raw) > 100
+
+    def test_skip_key_only_in_sections(self):
+        player = self.play(self.files[4], self.files[5])
+        player.wait_chapters("OP", "Episode", "ED", "Episode")
+        player.seek(100)
+        time.sleep(0.2)
+        player.command("keypress", "ENTER")
+        player.wait_time(185, 188)
+        self.assertEqual(player.get("playlist-pos"), 0)
+        player.command("keypress", "ENTER")  # mpv's own binding: next file
+        player.wait("the next file", lambda: player.get("playlist-pos") == 1)
+
+    def test_automatic_skipping_once_and_separately(self):
+        player = self.play("--script-opts=mpv-oped-auto_skip_op=yes", self.files[4])
+        player.wait_chapters("OP", "Episode", "ED", "Episode")
+        player.seek(94)
+        player.wait_time(185, 190)
+        player.command("seek", 100, "absolute+exact")
+        time.sleep(1)
+        self.assertLess(player.get("time-pos"), 105)
+        player.command("seek", 289, "absolute+exact")
+        time.sleep(2.5)
+        self.assertLess(player.get("time-pos"), 300)
+
+    def test_ending_at_the_end_of_the_file(self):
+        player = self.play(self.files[3], self.files[4])
+        player.wait_chapters("OP", "Episode", "ED")
+        player.seek(340)
+        time.sleep(0.2)
+        player.command("keypress", "ENTER")
+        player.wait("the next file", lambda: player.get("playlist-pos") == 1)
+        player.command("playlist-remove", 1)
+        player.command("loadfile", self.files[3])
+        player.wait_chapters("OP", "Episode", "ED")
+        player.seek(340)
+        time.sleep(0.2)
+        player.command("keypress", "ENTER")
+        player.wait("the end", lambda: player.get("eof-reached"))
+
+    def test_named_chapters_are_left_alone(self):
+        folder = os.path.join(self.base, "named")
+        os.makedirs(folder, exist_ok=True)
+        chapters = [(0, "Intro"), (95, "Opening"), (185, "Part A"), (240, "Operation"), (300, "ED 1"), (390, "Preview")]
+        player = self.play(make_episode(folder, 4, chapters))
+        time.sleep(1.5)
+        self.assertEqual(player.chapters(), [(t, s) for s, t in chapters])
+        player.seek(100)
+        time.sleep(0.3)
+        player.command("keypress", "ENTER")
+        player.wait_time(184.9, 188)
+        player.seek(305)
+        time.sleep(0.3)
+        player.command("keypress", "ENTER")
+        player.wait_time(389.9, 392)
+
+    def test_other_chapters_are_kept(self):
+        folder = os.path.join(self.base, "merged", "Test Show")
+        os.makedirs(folder, exist_ok=True)
+        make_episode(folder, 5)
+        player = self.play(make_episode(folder, 4, [(0, "Chapter 1"), (95.5, "Chapter 2"), (240, "Chapter 3")]))
+        chapters = player.wait_chapters("Chapter 1", "OP (Chapter 2)", "Episode", "Chapter 3", "ED", "Episode")
+        self.assertAlmostEqual(chapters["OP (Chapter 2)1"], 95.5, delta=0.01)
+
+    def test_template_after_older_episodes_are_deleted(self):
+        folder = os.path.join(self.base, "weekly", "Test Show")
+        os.makedirs(folder, exist_ok=True)
+        old = [make_episode(folder, 2), make_episode(folder, 3)]
+        for kind in ("op", "ed"):
+            self.assertTrue(self.helper(kind, "--lang", "ja", old[0])[kind])
+        for path in old:
+            os.remove(path)
+        new = make_episode(folder, 5)
+        for kind in ("op", "ed"):
+            reply = self.helper(kind, "--lang", "ja", new)
+            self.assertEqual(reply["how"], "template")
+            self.assertLess(reply["ms"], 1000)
+
+    def test_same_language_is_compared(self):
+        folder = os.path.join(self.base, "dual", "Test Show")
+        os.makedirs(folder, exist_ok=True)
+        make_episode(folder, 2, tracks=("eng", "jpn"))
+        make_episode(folder, 3, tracks=("eng",))
+        both = make_episode(folder, 4, tracks=("jpn", "eng"))
+        self.assertTrue(self.helper("op", "--aid", "1", "--lang", "jpn", both)["op"])
+        os.remove(os.path.join(folder, os.path.basename(self.files[2])))
+        self.assertFalse(self.helper("ed", "--aid", "1", "--lang", "jpn", both)["ed"])
+
+    def test_lone_files_streams_and_a_missing_helper(self):
+        folder = os.path.join(self.base, "lone")
+        os.makedirs(folder, exist_ok=True)
+        lone = shutil.copy(self.files[4], os.path.join(folder, "Some Film.mkv"))
+        player = self.play(lone)
+        player.wait_time(1, 9)
+        self.assertEqual(player.chapters(), [])
+        stream = self.play("edl://" + self.files[4])
+        stream.wait_time(1, 9)
+        with open(stream.log) as log:
+            self.assertNotIn('"ms"', log.read())
+        os.remove(os.path.join(self.config, "scripts", "mpv-oped", "oped"))
+        broken = self.play(self.files[4])
+        broken.wait_time(1, 9)
+        self.assertEqual(broken.chapters(), [])
+
+    def test_nothing_is_left_running(self):
+        player = self.play(self.files[4])
+        player.wait_chapters("OP", "Episode", "ED", "Episode")
+        time.sleep(1)
+        self.assertEqual(self.helpers(), [])
+        # Quitting in the middle of the work ends the helper and its decoder.
+        shutil.rmtree(os.path.join(self.config, "cache"))
+        second = self.play(self.files[2])
+        second.wait("the helper", self.helpers)
+        second.process.send_signal(signal.SIGTERM)
+        second.process.wait(10)
+        player.wait("the helper to end", lambda: not self.helpers(), 3)
+
+    def helpers(self):
+        found = []
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{pid}/cmdline") as f:
+                    line = f.read()
+            except OSError:
+                continue
+            if self.config in line and "oped\0" in line or ("@@oped|" in line and self.base in line):
+                found.append(line)
+        return found
+
+
+if __name__ == "__main__":
+    if not shutil.which("ffmpeg"):
+        sys.exit("ffmpeg is needed to generate the episodes")
+    unittest.main(verbosity=2)
