@@ -61,6 +61,10 @@ local OBSCURED = 0.3
 -- makes that VOICE or more over VOICE_SPAN seconds. Differences below FLOOR dB are
 -- inaudible.
 local VOICE, VOICE_SPAN, FLOOR = 3, 2, 30
+-- For an epilogue without voices the song is turned down by DUCKED dB or more up to its
+-- end, for at least DUCKED_SPAN seconds. If that is most of the song, only the mix is
+-- another one.
+local DUCKED, DUCKED_SPAN = 1.1, 8
 -- Seconds around the ends of a section in which the exact cut is looked for.
 local EDGE = 4
 -- Smallest share of an ending without voices. It is cut to that share, so that one
@@ -196,6 +200,7 @@ end
 -- How much two copies of a section differ in loudness, in dB: a list with a value every
 -- LOUD_STEP seconds, and the number of values up to the end of the section. It goes on
 -- for EDGE seconds before and after it. `shift` is how far the clock of `b` is ahead.
+-- The last result is how much lower `a` is, in the same way.
 local function differences(section, a, b, shift)
     -- Averaged over 0.1 s, because the two are never aligned exactly.
     local function level(w, i)
@@ -228,11 +233,12 @@ local function differences(section, a, b, shift)
         for d, times in pairs(seen) do total = total + min(abs(d - gain), 10) * times end
         if not best or total < best then best, best_offset, best_gain = total, offset, gain end
     end
-    local list = {}
+    local list, lower = {}, {}
     for i = 1 - edge, count + edge do
-        list[i] = min(abs((between(i, best_offset) or best_gain) - best_gain), 10)
+        lower[i] = best_gain - (between(i, best_offset) or best_gain)
+        list[i] = min(abs(lower[i]), 10)
     end
-    return list, count
+    return list, count, lower
 end
 
 -- Where two copies start (`way` = 1) or stop (-1) being the same, as an index into the
@@ -253,10 +259,20 @@ local function change(list, at, way)
     return outside > VOICE / 2 * span and inside < outside / 2 and found or nil
 end
 
+-- How many of the values up to `stop` belong to an epilogue that plays over the song.
+local function epilogue(lower, start, stop)
+    local sum, best, found = 0, 0, 0
+    for i = stop, start + 1, -1 do
+        sum = sum + max(min(lower[i], VOICE), -VOICE) - DUCKED
+        if sum > best then best, found = sum, stop - i + 1 end
+    end
+    return found * LOUD_STEP >= DUCKED_SPAN and found < (stop - start) / 2 and found or 0
+end
+
 -- The part of an ending in which the song is alone, or nil if that is too little.
 -- Leaves an end as it is when the song is alone up to there.
 local function alone(section, a, b, shift)
-    local difference, count = differences(section, a, b, shift)
+    local difference, count, lower = differences(section, a, b, shift)
     local span, sum = floor(VOICE_SPAN / LOUD_STEP), 0
     local half = floor(span / 2)
     local from, start, stop = 0, 0, 0
@@ -268,6 +284,7 @@ local function alone(section, a, b, shift)
             from = i - half
         end
     end
+    stop = stop - epilogue(lower, start, stop)
     if (stop - start) * LOUD_STEP < max(ALONE * length(section), SHORTEST) then return nil end
     return {
         start = start * LOUD_STEP > 2 and section.start + start * LOUD_STEP or section.start,

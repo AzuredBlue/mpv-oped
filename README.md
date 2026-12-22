@@ -84,7 +84,7 @@ Known limits:
   ends. A song that only one episode has is not marked either.
 - An opening that starts later than about 10 minutes in is not looked for.
 - If the usual ending song plays in full while the picture goes back to the
-  story, that part is skipped too. The sound does not show the difference.
+  story, that part is only left out if someone talks or the song is turned down for it.
 
 ## How it works
 

@@ -218,6 +218,16 @@ function tests.an_ending_with_voices_in_the_middle_is_not_skipped()
     equal(detect.match_song(episode(0, { { 100, 30 }, { 400, 30 } }), known("ed"), "ed", 1190), nil)
 end
 
+function tests.an_epilogue_without_voices_is_not_part_of_the_ending()
+    local w, quiet = episode(0), 150 -- values for which the song is turned down
+    for i = (STORY + SONG - quiet) * window.LOUD_PER_ITEM, (STORY + SONG) * window.LOUD_PER_ITEM do
+        w.loud[i] = w.loud[i] - 2
+    end
+    local found = detect.match_song(w, known("ed"), "ed", 1190)
+    near(found.start, AT, 0.01)
+    near(found.stop, AT + 0.5 + (SONG - quiet) * window.ITEM, 0.5)
+end
+
 -- Stores episodes with 74 s of the song, which is no usual length, and returns the first.
 -- The last argument has the voices of each episode, or false if it has no song.
 local function season(name, songs)
