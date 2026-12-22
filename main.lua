@@ -71,8 +71,10 @@ local function worker_command(name)
     if windows then
         args[#args + 1] = "--priority=" .. (idle and "idle" or "belownormal")
     else
-        -- Behind playback for the CPU and, where ionice exists, for the disk.
-        local lower = ("renice -n %d -p $$; ionice %s -p $$"):format(idle and 19 or 10, idle and "-c 3" or "-c 2 -n 7")
+        -- Behind playback for the CPU and the disk. chrt and ionice only exist on
+        -- Linux, where chrt also holds against services that give mpv more CPU time.
+        local lower = ("renice -n %d -p $$; chrt -i -p 0 $$; ionice %s -p $$")
+            :format(idle and 19 or 10, idle and "-c 3" or "-c 2 -n 7")
         for i, arg in ipairs({ "sh", "-c", "{ " .. lower .. "; } >/dev/null 2>&1; exec \"$@\"", "sh" }) do
             table.insert(args, i, arg)
         end
