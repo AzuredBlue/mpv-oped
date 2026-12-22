@@ -253,19 +253,22 @@ class PlayerTest(unittest.TestCase):
         player.command("keypress", "ENTER")
         player.wait_time(185, 188)
 
-    def test_button_stays_while_paused(self):
+    def test_pausing_shows_the_button_again(self):
         player = self.play("--script-opts=mpv-oped-button_time=1", self.files[3])
         player.wait_chapters("OP", "Episode", "ED")
         player.command("mouse", 300, 300)
         player.seek(50)
-        time.sleep(0.4)
-        player.command("set_property", "pause", True)
-        time.sleep(1.5)
-        self.assertTrue(self.button_drawn(player))
-        player.command("set_property", "pause", False)
         time.sleep(1.8)
         self.assertFalse(self.button_drawn(player))
-        player.command("set_property", "pause", True)  # hidden: pausing brings it back
+        player.command("set_property", "pause", True)
+        time.sleep(0.4)
+        self.assertTrue(self.button_drawn(player))
+        time.sleep(1.4)  # it hides while paused too
+        self.assertFalse(self.button_drawn(player))
+        player.command("set_property", "pause", False)
+        time.sleep(0.4)  # playing on does not show it
+        self.assertFalse(self.button_drawn(player))
+        player.command("set_property", "pause", True)
         time.sleep(0.4)
         self.assertTrue(self.button_drawn(player))
         self.click(player, 1190, 666)

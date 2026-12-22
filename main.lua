@@ -14,7 +14,7 @@ local o = {
     auto_skip_op = false,
     auto_skip_ed = false,
     button = true,
-    button_time = 6,
+    button_time = 3,
     button_bottom = 5, -- least room below the button, in percent of the window height
     mpv_path = "",
     debug = false,
@@ -454,12 +454,12 @@ local function on_mouse(_, pos)
     set_hover(over_button(pos))
 end
 
--- While paused, the button stays, and comes back if it was hidden.
+-- Pausing shows the button again for the same time.
 local function on_pause(_, paused)
-    if not paused then
+    if paused and not mp.get_property_native("eof-reached") then -- keep-open pauses at the end
+        hide_timer:kill()
         hide_timer:resume()
-    elseif not mp.get_property_native("eof-reached") then -- keep-open pauses at the end
-        hide_timer:stop()
+        button.moved = false
         set_shown(true)
         set_hover(over_button(mouse)) -- the cursor may already be there
     end
@@ -516,7 +516,8 @@ local function enter(section)
         mp.observe_property("user-data/osc/margins", "native", on_resize)
         mp.observe_property("mouse-pos", "native", on_mouse)
         set_shown(true)
-        mp.observe_property("pause", "bool", on_pause) -- starts the timer
+        hide_timer:resume()
+        mp.observe_property("pause", "bool", on_pause)
     end
 end
 
