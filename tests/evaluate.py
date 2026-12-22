@@ -91,11 +91,18 @@ def run_show(entries, args):
             for f in os.listdir(cache):
                 if not f.endswith(".fp"):
                     os.remove(os.path.join(cache, f))
+        found = {}
         for kind in ("op", "ed"):
             out = subprocess.run([args.helper, kind, "--cache", cache, "--mpv", "mpv", path],
                                  capture_output=True, text=True).stdout
             r = json.loads(out)
+            found[kind] = r
+        for kind, r in found.items():
             verdict, ds, de = judge(e, kind, r.get(kind))
+            other = found["ed" if kind == "op" else "op"]
+            # An opening played as the ending is reported as the ending.
+            if verdict == "missed" and judge(e, kind, other.get("ed", other.get("op")))[0] == "found":
+                verdict = "none"
             rows.append((e, kind, r, verdict, ds, de))
     shutil.rmtree(cache)
     return rows

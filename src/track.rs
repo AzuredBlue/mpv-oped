@@ -31,10 +31,10 @@ impl Window {
         self.start + self.loud.len() as f64 * LOUD_STEP
     }
 
-    /// Loudness around a time, averaged over 0.2 s. Silent outside the window.
+    /// Loudness around a time, averaged over 0.1 s. Silent outside the window.
     pub fn loudness(&self, time: f64) -> f64 {
         let at = ((time - self.start) / LOUD_STEP).round() as isize;
-        let sum: u32 = (at - 4..at + 4)
+        let sum: u32 = (at - 2..at + 2)
             .map(|i| {
                 usize::try_from(i)
                     .ok()
@@ -42,7 +42,7 @@ impl Window {
                     .map_or(0, |&v| v as u32)
             })
             .sum();
-        sum as f64 / 8.0
+        sum as f64 / 4.0
     }
 
     /// Where decoding has to resume to add to the end of this window. The last

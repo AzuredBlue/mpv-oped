@@ -28,6 +28,16 @@ impl Kind {
         }
     }
 
+    /// Largest share of a section that may have other sound on top of the music.
+    /// Real endings stand alone. If there are voices or effects on one, it plays
+    /// over a scene, which must not be skipped. Openings do get some of that.
+    fn obscured(self) -> f64 {
+        match self {
+            Kind::Op => 0.3,
+            Kind::Ed => 0.07,
+        }
+    }
+
     /// Seconds to read from the start or from the end: normal, then wide.
     /// In 1000 episodes with known chapters, the normal window holds 95% of the
     /// sections and the wide one 99%.
@@ -48,6 +58,12 @@ pub struct Section {
 impl Section {
     fn length(self) -> f64 {
         self.end - self.start
+    }
+    fn overlap(self, other: Section) -> f64 {
+        self.end.min(other.end) - self.start.max(other.start)
+    }
+    fn contains(self, other: Section) -> bool {
+        self.start - 2.0 < other.start && other.end < self.end + 2.0
     }
     fn near(self, other: Section) -> bool {
         (self.start - other.start).abs() < 2.0 && (self.end - other.end).abs() < 2.0
@@ -70,11 +86,16 @@ pub struct Report {
 
 /// Films have no OP and are not worth reading; clips are too short to have one.
 const EPISODE: std::ops::Range<f64> = 240.0..4200.0;
-/// Lengths a section can have. Shorter shared audio is a logo, a sponsor card or
-/// an eyecatch, longer is the same episode twice.
-const LENGTH: std::ops::Range<f64> = 40.0..240.0;
+/// Lengths a section can have. Shorter shared audio is a logo, a sponsor card, an
+/// eyecatch or reused background music, longer is the same episode twice.
+const LENGTH: std::ops::Range<f64> = 50.0..240.0;
 /// TV sections are cut to these lengths, give or take a few frames.
 const STANDARD: [f64; 2] = [90.0, 60.05];
+/// Loudness of the gap between two programme parts, in dB. Dialogue is above 50.
+const QUIET: f64 = 25.0;
+/// An end this close to the end of the file is the end of the file: what is left
+/// is a second or two of black.
+const LEFTOVER: f64 = 4.0;
 /// Other episodes to compare with in the normal and in the wide window.
 const EPISODES: [usize; 2] = [2, 4];
 /// Mean bit errors up to which music is still recognisable under speech.
@@ -91,10 +112,11 @@ pub struct Finder<'a> {
     decoded: f64,
 }
 
+/// A section that is not certain yet, with the episodes that share it and how
+/// far their clocks are ahead of this one's.
 struct Candidate {
     section: Section,
-    /// Episodes that share it.
-    votes: Vec<PathBuf>,
+    votes: Vec<(PathBuf, f64)>,
 }
 
 impl<'a> Finder<'a> {
@@ -157,7 +179,12 @@ impl<'a> Finder<'a> {
             Some((section, how)) => (Some(section), how),
             None => (None, "no match"),
         };
-        let outcome = section.map_or(Outcome::Nothing, Outcome::Found);
+        let outcome = section.map_or(Outcome::Nothing, |mut section| {
+            if section.end > self.tracks[file].duration - LEFTOVER {
+                section.end = self.tracks[file].duration;
+            }
+            Outcome::Found(section)
+        });
         if section.is_some() {
             self.cache
                 .save_templates(&episode.show, &self.pick.language, &templates);
@@ -179,8 +206,8 @@ impl<'a> Finder<'a> {
             // Templates first, while the audio is being decoded.
             let mut hit = None;
             let known = &*templates;
-            let mine = self.window(file, kind, want, &mut |window| {
-                hit = best_template(window, known);
+            let mine = self.window(file, kind, want, &mut |window, duration| {
+                hit = best_template(window, kind, duration, known);
                 hit.is_some()
             })?;
             if let Some((index, section)) = hit {
@@ -193,32 +220,48 @@ impl<'a> Finder<'a> {
                 return Ok(None);
             }
 
-            for (_, other) in siblings.iter().take(EPISODES[stage]) {
+            let in_place = |s: &Shared| match kind {
+                Kind::Op => s.section.start < duration / 2.0,
+                Kind::Ed => s.section.end > duration / 2.0,
+            };
+            // With templates at hand, only a song that is new to the show is left
+            // to find. Its neighbours have it at a usual time too.
+            let others = if stage > 0 && !templates.is_empty() { 0 } else { EPISODES[stage] };
+            for (_, other) in siblings.iter().take(others) {
                 // Decoding stops early once this other episode settles it.
                 let mut settled = None;
-                let theirs = self.window(other, kind, want, &mut |window| {
-                    settled = shared(&mine, window, duration)
+                let theirs = self.window(other, kind, want.min(duration / 2.0), &mut |window, _| {
+                    settled = shared(&mine, window, kind, duration)
                         .into_iter()
-                        .find(|s| s.certain)
-                        .map(|s| s.section);
+                        .find(|s| s.certain && in_place(s));
                     settled.is_some()
                 });
                 let Ok(theirs) = theirs else { continue };
-                let mut found: Vec<Shared> = match settled {
-                    Some(section) => vec![Shared { section, certain: true }],
-                    None => shared(&mine, &theirs, duration),
+                let mut found = match settled {
+                    Some(s) => vec![s],
+                    None => shared(&mine, &theirs, kind, duration),
                 };
                 // An opening can be played as the ending and the other way round.
-                if found.is_empty() {
-                    let opposite = self.tracks.get(other).and_then(|t| match kind {
-                        Kind::Op => t.tail.as_ref(),
-                        Kind::Ed => t.head.as_ref(),
-                    });
-                    if let Some(window) = opposite {
-                        found = shared(&mine, window, duration);
-                    }
+                if found.is_empty()
+                    && let Some(window) = self.opposite(other, kind)
+                {
+                    found = shared(&mine, window, kind, duration);
                 }
-                for s in found {
+                for s in found.into_iter().filter(in_place) {
+                    if !s.certain && templates.iter().any(|t| only_part_of(&s, &mine, t)) {
+                        continue;
+                    }
+                    if s.certain {
+                        // A known longer match means this is a cut inside it.
+                        let inside = |c: &Candidate| {
+                            c.section.contains(s.section)
+                                && c.section.length() > s.section.length() + 5.0
+                        };
+                        if !candidates.iter().any(inside) {
+                            templates.insert(0, template(&mine, s.section, &s.items));
+                            return Ok(Some((s.section, "episodes")));
+                        }
+                    }
                     let at = candidates
                         .iter()
                         .position(|c| c.section.near(s.section))
@@ -229,13 +272,14 @@ impl<'a> Finder<'a> {
                             });
                             candidates.len() - 1
                         });
-                    let votes = &mut candidates[at].votes;
-                    if !votes.contains(other) {
-                        votes.push(other.clone());
+                    let candidate = &mut candidates[at];
+                    if candidate.votes.iter().all(|(path, _)| path != other) {
+                        candidate.votes.push((other.clone(), s.shift));
                     }
-                    if s.certain || votes.len() >= 2 {
-                        templates.insert(0, template(&mine, s.section));
-                        return Ok(Some((s.section, "episodes")));
+                    if candidate.votes.len() >= 2 && self.confirmed(&candidates[at], kind) {
+                        let section = candidates[at].section;
+                        templates.insert(0, template(&mine, section, &s.items));
+                        return Ok(Some((section, "episodes")));
                     }
                 }
             }
@@ -246,6 +290,46 @@ impl<'a> Finder<'a> {
         Ok(None)
     }
 
+    /// The other end of an episode, if it has been read already.
+    fn opposite(&self, file: &Path, kind: Kind) -> Option<&Window> {
+        let track = self.tracks.get(file)?;
+        match kind {
+            Kind::Op => track.tail.as_ref(),
+            Kind::Ed => track.head.as_ref(),
+        }
+    }
+
+    /// Whether the episodes sharing a section have nothing more than it in common
+    /// there. If they do, this episode only has part of an opening or ending, for
+    /// example an ending that starts under the last scene.
+    fn confirmed(&self, candidate: &Candidate, kind: Kind) -> bool {
+        let window = |file: &Path| {
+            let track = self.tracks.get(file)?;
+            match kind {
+                Kind::Op => track.head.as_ref(),
+                Kind::Ed => track.tail.as_ref(),
+            }
+        };
+        let [(first, shift), .., (second, _)] = &candidate.votes[..] else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (window(first), window(second)) else {
+            return true;
+        };
+        let here = Section {
+            start: candidate.section.start + shift,
+            end: candidate.section.end + shift,
+        };
+        !matcher::runs(&a.items, &b.items, 0).into_iter().any(|run| {
+            let run = extend(run, &a.items, &b.items);
+            let between = Section {
+                start: a.time(run.a_start),
+                end: a.time(run.a_end()),
+            };
+            between.overlap(here) > here.length() / 2.0 && between.length() > here.length() + 5.0
+        })
+    }
+
     /// The first or last `want` seconds of a file, from the cache as far as
     /// possible. `enough` is asked every few seconds whether to stop reading.
     fn window(
@@ -253,7 +337,7 @@ impl<'a> Finder<'a> {
         file: &Path,
         kind: Kind,
         want: f64,
-        enough: &mut dyn FnMut(&Window) -> bool,
+        enough: &mut dyn FnMut(&Window, f64) -> bool,
     ) -> Result<Window, String> {
         let key = self.key(file).ok_or("cannot read the file")?;
         let mut track = match self.tracks.remove(file) {
@@ -283,11 +367,11 @@ impl<'a> Finder<'a> {
         file: &Path,
         track: &mut Track,
         want: f64,
-        enough: &mut dyn FnMut(&Window) -> bool,
+        enough: &mut dyn FnMut(&Window, f64) -> bool,
     ) -> Result<(Window, bool), String> {
         let have = track.head.take();
         if let Some(w) = &have
-            && (enough(w) || w.end() >= want - 1.0 || w.to_end)
+            && (enough(w, track.duration) || w.end() >= want - 1.0 || w.to_end)
         {
             track.head = have.clone();
             return Ok((have.unwrap(), false));
@@ -303,12 +387,12 @@ impl<'a> Finder<'a> {
         file: &Path,
         track: &mut Track,
         want: f64,
-        enough: &mut dyn FnMut(&Window) -> bool,
+        enough: &mut dyn FnMut(&Window, f64) -> bool,
     ) -> Result<(Window, bool), String> {
         let mut decoded = false;
         let mut have = track.tail.take();
         if let Some(w) = &mut have {
-            if enough(w) {
+            if enough(w, track.duration) {
                 track.tail = have.clone();
                 return Ok((have.unwrap(), false));
             }
@@ -329,11 +413,11 @@ impl<'a> Finder<'a> {
                 let start = w.start - items as f64 * ITEM;
                 let length = items as f64 * ITEM + 2.0 * CENTER + 0.05;
                 let mut wide =
-                    self.decode(file, track, start, Some(length), None, &mut |_| false)?;
+                    self.decode(file, track, start, Some(length), None, &mut |_, _| false)?;
                 wide.items.truncate(items);
                 wide.append(w);
                 decoded = true;
-                enough(&wide);
+                enough(&wide, track.duration);
                 wide
             }
             None => {
@@ -353,7 +437,7 @@ impl<'a> Finder<'a> {
         start: f64,
         length: Option<f64>,
         before: Option<Window>,
-        enough: &mut dyn FnMut(&Window) -> bool,
+        enough: &mut dyn FnMut(&Window, f64) -> bool,
     ) -> Result<Window, String> {
         const ASK_EVERY: f64 = 4.0;
         let join = |window: &Window| match &before {
@@ -381,7 +465,7 @@ impl<'a> Finder<'a> {
                 let window = builder.window();
                 if window.end() - window.start >= asked + ASK_EVERY {
                     asked = window.end() - window.start;
-                    if enough(&join(window)) {
+                    if enough(&join(window), meta.duration) {
                         stopped = true;
                         return ControlFlow::Break(());
                     }
@@ -393,7 +477,7 @@ impl<'a> Finder<'a> {
         self.decoded += window.end() - window.start;
         let window = join(&window);
         if !stopped {
-            enough(&window);
+            enough(&window, meta.duration);
         }
         Ok(window)
     }
@@ -402,11 +486,15 @@ impl<'a> Finder<'a> {
 /// Audio that `a` shares with another episode, on `a`'s clock.
 struct Shared {
     section: Section,
+    /// How far the other episode's clock is ahead.
+    shift: f64,
+    /// Values of this episode that matched.
+    items: std::ops::Range<usize>,
     /// Cut like a TV opening or ending, so one other episode is proof enough.
     certain: bool,
 }
 
-fn shared(a: &Window, b: &Window, duration: f64) -> Vec<Shared> {
+fn shared(a: &Window, b: &Window, kind: Kind, duration: f64) -> Vec<Shared> {
     let min = (LENGTH.start / 2.0 / ITEM) as usize;
     let runs = matcher::runs(&a.items, &b.items, min);
     if runs.iter().any(|r| r.seconds() > LENGTH.end) {
@@ -422,9 +510,17 @@ fn shared(a: &Window, b: &Window, duration: f64) -> Vec<Shared> {
         if cut(a, run.a_start, run.a_end()) || cut(b, run.b_start, run.b_start + run.len) {
             continue;
         }
-        let (section, certain) = place(run, a, duration);
-        if LENGTH.contains(&section.length()) {
-            out.push(Shared { section, certain });
+        let shift = b.time(run.b_start) - a.time(run.a_start);
+        let quiet = |t: f64| a.loudness(t).max(b.loudness(t + shift));
+        let (section, certain) = place(span(&run, a, duration), duration, &quiet);
+        let clear = obscured(&run, &a.items, &b.items) <= kind.obscured();
+        if clear && LENGTH.contains(&section.length()) {
+            out.push(Shared {
+                section,
+                shift,
+                items: run.a_start..run.a_end(),
+                certain,
+            });
         }
     }
     out
@@ -456,93 +552,138 @@ fn extend(mut run: Run, a: &[u32], b: &[u32]) -> Run {
     }
 }
 
-/// Turns a run into exact times. The cuts around a section are short silences,
-/// which belong to neither side's audio, so the run alone is up to a second off.
-/// A standard length whose two ends both fall on such a gap settles it.
-fn place(run: Run, w: &Window, duration: f64) -> (Section, bool) {
-    let start = if run.a_start == 0 { 0.0 } else { w.time(run.a_start) };
-    let end = if run.a_end() == w.items.len() && w.to_end {
-        duration
-    } else {
-        w.time(run.a_end())
-    };
+/// Share of a run in which other sound covers the music.
+fn obscured(run: &Run, a: &[u32], b: &[u32]) -> f64 {
+    const CLEAN: f64 = 5.0;
+    let a = a[run.a_start..].chunks_exact(BLOCK);
+    let b = b[run.b_start..].chunks_exact(BLOCK);
+    let blocks = run.len / BLOCK;
+    let covered = a.zip(b).take(blocks).filter(|(x, y)| errors(x, y) > CLEAN);
+    covered.count() as f64 / blocks.max(1) as f64
+}
+
+/// Times where a run starts and ends.
+fn span(run: &Run, w: &Window, duration: f64) -> Section {
+    Section {
+        start: if run.a_start == 0 && w.start == 0.0 { 0.0 } else { w.time(run.a_start) },
+        end: if run.a_end() == w.items.len() && w.to_end { duration } else { w.time(run.a_end()) },
+    }
+}
+
+/// Turns the span of a run into exact times, and says whether they are certain.
+///
+/// The cuts around a section are short silences, which belong to neither side's
+/// audio, so the run alone is up to a second off. It can also go on into a jingle
+/// or a card that follows in both episodes. A standard length whose ends fall on
+/// a gap in both episodes settles all of that. `loudness` is that of the louder
+/// episode.
+fn place(run: Section, duration: f64, loudness: &dyn Fn(f64) -> f64) -> (Section, bool) {
     const STEP: f64 = 0.025;
     let mut best: Option<(f64, Section)> = None;
     for length in STANDARD {
-        for k in -80..=40 {
-            let s = start + k as f64 * STEP;
+        for k in -120..=480 {
+            let start = run.start + k as f64 * STEP;
             for extra in [-0.1, -0.05, 0.0, 0.05, 0.1] {
-                let e = s + length + extra;
-                if s < 0.0 || e > duration + 0.1 || e < end - 8.0 || e > end + 2.0 {
+                let end = start + length + extra;
+                if start < 0.0 || end > duration + 0.1 || end < run.end - 20.0 || end > run.end + 4.5 {
                     continue;
                 }
-                let (at_start, at_end) = (w.loudness(s), w.loudness(e));
-                if at_start.min(at_end) > QUIET {
+                let (at_start, at_end) = (loudness(start), loudness(end));
+                // Audio can run right up to a cut on one side, but not on a side
+                // where the run goes on, and not for the less common length.
+                let strict = length < 90.0;
+                let start_ok = at_start <= QUIET || (!strict && start < run.start + 1.0);
+                let end_ok = at_end <= QUIET || (!strict && end > run.end - 1.5);
+                if !start_ok || !end_ok || at_start.min(at_end) > QUIET {
                     continue;
                 }
-                let cost = at_start + at_end + 3.0 * (s - (start - 0.5)).abs();
+                let cost = at_start
+                    + at_end
+                    + 3.0 * (start - (run.start - 0.5)).abs()
+                    + (end - run.end).abs();
                 if best.is_none_or(|(c, _)| cost < c) {
-                    best = Some((cost, Section { start: s, end: e.min(duration) }));
+                    best = Some((cost, Section { start, end }));
                 }
             }
         }
     }
-    if let Some((_, section)) = best {
-        return (section, true);
-    }
-    let quietest = |from: f64, to: f64, otherwise: f64| {
-        let steps = ((to - from) / STEP) as usize;
-        let at = (0..=steps)
-            .map(|k| from + k as f64 * STEP)
-            .min_by(|x, y| w.loudness(*x).total_cmp(&w.loudness(*y)))
-            .unwrap();
-        if w.loudness(at) <= QUIET { at } else { otherwise }
+    let (section, certain) = match best {
+        Some((_, section)) => (section, true),
+        None => {
+            let quietest = |from: f64, to: f64, otherwise: f64| {
+                let steps = ((to - from) / STEP) as usize;
+                let at = (0..=steps)
+                    .map(|k| from + k as f64 * STEP)
+                    .min_by(|x, y| loudness(*x).total_cmp(&loudness(*y)))
+                    .unwrap();
+                if loudness(at) <= QUIET { at } else { otherwise }
+            };
+            let start = quietest(run.start - 1.5, run.start + 0.3, run.start - 0.5);
+            let end = quietest(run.end - 1.0, run.end + 1.0, run.end);
+            (Section { start, end }, false)
+        }
     };
-    let section = Section {
-        start: if start > 0.0 { quietest((start - 1.5).max(0.0), start + 0.3, start - 0.5) } else { 0.0 },
-        end: if end < duration { quietest(end - 1.0, (end + 1.0).min(duration), end) } else { end },
-    };
-    (section, false)
+    let start = section.start.max(0.0);
+    (Section { start, ..section }, certain)
 }
 
-/// Loudness of a gap between programme parts, in dB. Dialogue is above 50.
-const QUIET: f64 = 25.0;
-
-fn template(w: &Window, section: Section) -> Template {
-    let first = (((section.start - w.start) / ITEM).ceil()).max(0.0) as usize;
-    let last = (((section.end - w.start - 2.0 * CENTER) / ITEM).floor()).max(0.0) as usize;
-    let last = last.min(w.items.len());
+/// Keeps the values that lie inside the section and matched another episode.
+fn template(w: &Window, section: Section, matched: &std::ops::Range<usize>) -> Template {
+    let first = ((section.start - w.start) / ITEM).ceil().max(0.0) as usize;
+    let last = ((section.end - w.start - 2.0 * CENTER) / ITEM).floor().max(0.0) as usize;
+    let first = first.max(matched.start);
+    let last = last.min(matched.end).max(first);
     Template {
         lead: w.start + first as f64 * ITEM - section.start,
         length: section.length(),
-        items: w.items[first.min(last)..last].to_vec(),
+        items: w.items[first..last].to_vec(),
     }
 }
 
-fn best_template(w: &Window, templates: &[Template]) -> Option<(usize, Section)> {
+fn best_template(
+    w: &Window,
+    kind: Kind,
+    duration: f64,
+    templates: &[Template],
+) -> Option<(usize, Section)> {
     templates
         .iter()
         .enumerate()
-        .find_map(|(i, t)| Some((i, match_template(w, t)?)))
+        .find_map(|(i, t)| Some((i, match_template(w, t, kind, duration)?)))
+        .filter(|(_, s)| match kind {
+            Kind::Op => s.start < duration / 2.0,
+            Kind::Ed => s.end > duration / 2.0,
+        })
 }
 
-/// Most of a template has to be there. The rest may be hidden under speech, but
-/// if other audio replaced it, the section ends where the match does.
-fn match_template(w: &Window, t: &Template) -> Option<Section> {
-    const SHARE: f64 = 0.6;
-    let need = (t.items.len() as f64 * SHARE) as usize;
+/// Share of a template that has to match clearly. The rest has to be audible.
+const CLEAR: f64 = 0.6;
+
+/// A template counts only as a whole. An ending that starts under a scene or an
+/// insert song in the middle of one would match in part.
+fn match_template(w: &Window, t: &Template, kind: Kind, duration: f64) -> Option<Section> {
+    let need = (t.items.len() as f64 * CLEAR) as usize;
     let run = *matcher::runs(&w.items, &t.items, need).first()?;
     let grown = extend(run, &w.items, &t.items);
-    let whole = |missing: usize| missing <= BLOCK;
-    let (before, after) = (grown.b_start, t.items.len() - grown.b_start - grown.len);
-    let start = w.start + (run.a_start as f64 - run.b_start as f64) * ITEM - t.lead;
-    // More of it may come with the audio that has not been read yet.
-    if !whole(after) && grown.a_end() + BLOCK > w.items.len() && !w.to_end {
+    let whole = grown.b_start <= BLOCK && grown.b_start + grown.len + BLOCK >= t.items.len();
+    if !whole || obscured(&grown, &w.items, &t.items) > kind.obscured() {
         return None;
     }
-    let section = Section {
-        start: if whole(before) { start } else { w.time(grown.a_start) - 0.5 },
-        end: if whole(after) { start + t.length } else { w.time(grown.a_end()) },
-    };
-    Some(Section { start: section.start.max(0.0), ..section })
+    let start = w.start + (run.a_start as f64 - run.b_start as f64) * ITEM - t.lead;
+    let end = start + t.length;
+    Some(Section {
+        start: start.max(0.0),
+        end: end.min(duration),
+    })
+}
+
+/// Whether this shared audio is a piece of a known opening or ending.
+fn only_part_of(s: &Shared, w: &Window, t: &Template) -> bool {
+    matcher::runs(&w.items, &t.items, 0).iter().any(|run| {
+        let known = Section {
+            start: w.time(run.a_start),
+            end: w.time(run.a_end()),
+        };
+        known.overlap(s.section) > s.section.length() / 2.0
+    })
 }
