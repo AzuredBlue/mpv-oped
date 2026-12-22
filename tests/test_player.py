@@ -357,6 +357,15 @@ class PlayerTest(unittest.TestCase):
         os.remove(os.path.join(folder, os.path.basename(self.files[2])))
         self.assertFalse(self.work("ed", both, aid=1)["ed"])
 
+    def test_without_a_config_nothing_lands_in_the_current_folder(self):
+        here, temporary = os.path.join(self.config, "here"), os.path.join(self.config, "temporary")
+        os.mkdir(here)
+        os.mkdir(temporary)
+        subprocess.run(["mpv", "--no-config", "--script=" + ROOT, "--ao=null", "--vo=null", "--really-quiet",
+                        "--end=4", self.files[4]], cwd=here, env=dict(os.environ, TMPDIR=temporary), check=True)
+        self.assertEqual(os.listdir(here), [])
+        self.assertEqual(os.listdir(temporary), ["mpv-oped"])
+
     def test_lone_files_streams_and_a_missing_mpv(self):
         folder = os.path.join(self.base, "lone")
         os.makedirs(folder, exist_ok=True)

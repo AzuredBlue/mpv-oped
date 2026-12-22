@@ -45,7 +45,10 @@ local job              -- the running worker
 
 local platform = mp.get_property("platform", "")
 local windows = platform == "windows"
-local cache = utils.join_path(mp.command_native({ "expand-path", "~~cache/" }), "mpv-oped")
+local cache = mp.command_native({ "expand-path", "~~cache/" })
+-- With --no-config, mpv has no folders of its own.
+if cache == "" then cache = os.getenv("TEMP") or os.getenv("TMPDIR") or "/tmp" end
+cache = utils.join_path(cache, "mpv-oped")
 
 -- mpv to work with, and whether it is surely the same as this one.
 local function find_mpv()
