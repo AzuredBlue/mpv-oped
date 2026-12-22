@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Compare the helper's results with the OP/ED chapters that releases ship.
+"""Compare the results with the OP/ED chapters that releases ship.
 
-The helper never looks at chapters, so they can serve as the correct answers.
+The detection never looks at chapters, so they can serve as the correct answers.
 
     evaluate.py scan LIBRARY catalog.jsonl          read durations and chapters (ffprobe)
     evaluate.py extract catalog.jsonl AUDIO         copy the audio to a fast disk (optional)
-    evaluate.py run catalog.jsonl AUDIO [options]   run the helper and report
+    evaluate.py run catalog.jsonl AUDIO [options]   run the detection and report
 
 AUDIO holds the same tree as LIBRARY. It can be LIBRARY itself, but then every
 run reads the whole library again. Nothing is ever written to LIBRARY.
 """
 import argparse, collections, json, os, re, shutil, statistics, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
+from worker import work
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 TRUTH = {
     "op": re.compile(r"^(op|opening|opening credits)\b", re.I),
     "ed": re.compile(r"^(ed|ending|ending credits|credits start)\b", re.I),
@@ -72,13 +72,13 @@ def judge(entry, kind, found):
     other = "ed" if kind == "op" else "op"
     if not found:
         return ("missed" if truth else "none"), 0, 0
-    near = lambda t: min(found["end"], t[1]) - max(found["start"], t[0]) > 20
+    near = lambda t: min(found["stop"], t[1]) - max(found["start"], t[0]) > 20
     for t in truth:
         if near(t):
-            return "found", found["start"] - t[0], found["end"] - t[1]
+            return "found", found["start"] - t[0], found["stop"] - t[1]
     for t in [*chapters(entry, kind, SOFT), *chapters(entry, other, TRUTH), *chapters(entry, other, SOFT)]:
         if near(t):
-            return "soft", found["start"] - t[0], found["end"] - t[1]
+            return "soft", found["start"] - t[0], found["stop"] - t[1]
     return ("extra" if truth or entry.get("chapters") else "unknown"), 0, 0
 
 
@@ -97,10 +97,7 @@ def run_show(entries, args):
                     os.remove(os.path.join(cache, f))
         found = {}
         for kind in ("op", "ed"):
-            out = subprocess.run([args.helper, kind, "--cache", cache, "--mpv", "mpv", path],
-                                 capture_output=True, text=True).stdout
-            r = json.loads(out)
-            found[kind] = r
+            found[kind] = work(kind, cache, path)
         for kind, r in found.items():
             verdict, ds, de = judge(e, kind, r.get(kind))
             other = found["ed" if kind == "op" else "op"]
@@ -135,7 +132,7 @@ def run(args):
                 off = verdict in ("found", "soft") and max(abs(ds), abs(de)) > 1
                 if args.verbose or verdict in ("missed", "extra") or off or "error" in r:
                     f = r.get(kind) or {}
-                    where = f"{f['start']:.1f}-{f['end']:.1f}" if f else "-"
+                    where = f"{f['start']:.1f}-{f['stop']:.1f}" if f else "-"
                     print(f"      {verdict:7} {os.path.basename(e['path'])[-50:]:50} {where:>15} "
                           f"{ds:+.2f} {de:+.2f} {r.get('how', r.get('error'))} {r.get('ms')}ms")
     print()
@@ -153,7 +150,6 @@ sub = p.add_subparsers(dest="command", required=True)
 s = sub.add_parser("scan"); s.add_argument("library"); s.add_argument("catalog")
 s = sub.add_parser("extract"); s.add_argument("catalog"); s.add_argument("audio"); s.add_argument("--lang", default="jpn,ja,Japanese")
 s = sub.add_parser("run"); s.add_argument("catalog"); s.add_argument("audio")
-s.add_argument("--helper", default=os.path.join(HERE, "../target/release/oped"))
 s.add_argument("--only", default="", help="only paths containing this")
 s.add_argument("--jobs", type=int, default=6, help="shows at once; use 1 on a hard disk")
 s.add_argument("--no-templates", action="store_true", help="compare episodes every time")

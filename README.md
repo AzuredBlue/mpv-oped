@@ -9,18 +9,17 @@ mark, no online database and no key to press: open an episode and the chapters
 
 ## Install
 
-Copy the folder into mpv's `scripts` folder. mpv loads it on every start.
+Put this folder into mpv's `scripts` folder. mpv loads it on every start.
 
-    ./build.sh
-    cp -r dist/mpv-oped ~/.config/mpv/scripts/
+    cp -r mpv-oped ~/.config/mpv/scripts/
 
-On Windows it goes into `%APPDATA%\mpv\scripts\`. `./build.sh windows` builds
-that folder on Linux (needs the `x86_64-pc-windows-gnu` Rust target and
-mingw-w64) and puts it in `dist/windows/`.
+On Windows it goes into `%APPDATA%\mpv\scripts\`.
 
-It is tested with mpv 0.42 and needs nothing else: the helper decodes audio with
-the mpv that is running. In a player that only embeds mpv, it uses the mpv in
-`PATH` or `mpv_path`. Building needs Rust 1.88 or newer.
+It is plain Lua and needs nothing but mpv itself, tested with version 0.42. A
+player that only embeds mpv also needs an mpv in `PATH` or in `mpv_path`. It works
+best with an mpv that has LuaJIT, like most builds (`mpv --version -v` lists
+`luajit` then). With plain Lua 5.2 the fingerprints take about 15 times as long,
+some seconds per episode, still in the background.
 
 ## Use
 
@@ -40,7 +39,7 @@ Options go into `script-opts/mpv-oped.conf`:
 | `button` | `yes` | Show the button |
 | `button_time` | `6` | Seconds until the button hides |
 | `button_bottom` | `16.5` | Height of the button above the bottom edge, in percent of the window. Raise it if your controls cover the button |
-| `mpv_path` | | mpv to decode with, if the running one cannot be found |
+| `mpv_path` | | mpv to listen with, if the running one cannot be found |
 
 A key set in `input.conf` wins over `skip_key`. To bind the skip there instead:
 
@@ -79,17 +78,18 @@ Known limits:
 
 ## How it works
 
-`main.lua` runs inside mpv. It starts the helper `oped`, a small Rust program,
-after the first frame is on screen, and never waits for it. It watches properties
-instead of polling, and between jobs no helper runs.
+`main.lua` runs inside mpv. If there is a stored result for the file, it shows that
+at once. Otherwise it starts a second mpv, without a window, after the first frame
+is on screen, and never waits for it. It watches properties instead of polling, and
+between jobs nothing else runs.
 
-The helper
+The second mpv runs `worker.lua`, which
 
-1. looks for a stored result for this file, which takes a few milliseconds;
-2. decodes the first six or the last four minutes of audio and turns it into a
-   Chromaprint fingerprint, 32 bits for every 0.12 seconds;
+1. decodes the first six or the last four minutes of audio (`decode.lua`);
+2. turns it into a Chromaprint fingerprint, 32 bits for every 0.12 seconds
+   (`fingerprint.lua`);
 3. compares it with the openings and endings already known for this show, while
-   still decoding, and stops at the first hit;
+   still decoding, and stops at the first hit (`detect.lua`, `match.lua`);
 4. otherwise compares it with the nearest episodes. A match of a standard length
    (90 or 60 seconds) between two silent cuts is accepted at once. Anything else
    needs a second episode that agrees;
@@ -108,6 +108,6 @@ If something does not work, run `mpv --msg-level=mpv_oped=v FILE`.
 
 ## Tests
 
-    cargo test
+    mpv --no-config --idle --script=tests/test_units.lua
     python3 tests/test_player.py     # drives a real mpv with generated episodes
     python3 tests/evaluate.py -h     # compares results with named chapters

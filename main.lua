@@ -1,7 +1,11 @@
 -- Marks the opening and ending of local episodes as chapters and offers to skip
--- them. The helper binary next to this file does the listening, in the background.
+-- them. A second mpv without a window does the listening, see worker.lua.
 
 local mp = require "mp"
+if mp.get_property_native("script-opts")["mpv-oped-job"] then
+    require "worker"
+    return
+end
 local msg = require "mp.msg"
 local utils = require "mp.utils"
 
@@ -23,29 +27,69 @@ local MIN_DURATION, MAX_DURATION = 240, 4200
 
 local file             -- the current file: path, duration, sections, ...
 local active           -- the section being played
-local job              -- the running helper
+local job              -- the running worker
 
--- Helper ---------------------------------------------------------------------
+-- Worker ---------------------------------------------------------------------
 
-local windows = mp.get_property("platform") == "windows"
-local helper = utils.join_path(mp.get_script_directory() or ".", windows and "oped.exe" or "oped")
+local platform = mp.get_property("platform", "")
+local windows = platform == "windows"
 local cache = utils.join_path(mp.command_native({ "expand-path", "~~cache/" }), "mpv-oped")
 
-local function run(command, extra, done)
-    local args = { helper, command, "--cache", cache }
-    local function add(...)
-        for _, v in ipairs({ ... }) do args[#args + 1] = v end
+-- mpv to work with, and whether it is surely the same as this one.
+local function find_mpv()
+    if o.mpv_path ~= "" then return mp.command_native({ "expand-path", o.mpv_path }), false end
+    local arguments = io.open("/proc/self/cmdline", "rb")
+    if arguments then
+        local name = arguments:read("*a"):match("^[^%z]*")
+        arguments:close()
+        if name:match("[^/]*$") == "mpv" then return name, true end
+    elseif platform == "darwin" then
+        -- Programs started from the desktop do not get the PATH of the shell.
+        for _, name in ipairs({
+            "/Applications/mpv.app/Contents/MacOS/mpv", "/opt/homebrew/bin/mpv", "/usr/local/bin/mpv",
+        }) do
+            if utils.file_info(name) then return name, false end
+        end
     end
-    if o.mpv_path ~= "" then add("--mpv", mp.command_native({ "expand-path", o.mpv_path })) end
-    if file.audio_id then add("--aid", tostring(file.audio_id)) end
-    if file.language then add("--lang", file.language) end
-    if extra then add(extra) end
-    add(file.path)
+    return "mpv", windows -- Windows looks beside the running program first
+end
 
+local function worker_command(name)
+    local idle = name == "prepare"
+    local mpv, same = find_mpv()
+    local args = {
+        mpv, "--no-config", "--idle=yes", "--no-terminal", "--force-window=no", "--vid=no",
+        "--load-scripts=no", "--osc=no", "--ytdl=no", "--script=" .. mp.get_script_directory(),
+    }
+    -- Parts that cost time to start, in the versions that have them.
+    for _, option in ipairs(same and {
+        "load-stats-overlay", "load-console", "load-osd-console", "load-auto-profiles", "load-select",
+        "load-positioning", "load-commands", "load-context-menu", "media-controls",
+    } or {}) do
+        if mp.get_property("option-info/" .. option .. "/name") then args[#args + 1] = "--" .. option .. "=no" end
+    end
+    if windows then
+        args[#args + 1] = "--priority=" .. (idle and "idle" or "belownormal")
+    else
+        -- Behind playback for the CPU and, where ionice exists, for the disk.
+        local lower = ("renice -n %d -p $$; ionice %s -p $$"):format(idle and 19 or 10, idle and "-c 3" or "-c 2 -n 7")
+        for i, arg in ipairs({ "sh", "-c", "{ " .. lower .. "; } >/dev/null 2>&1; exec \"$@\"", "sh" }) do
+            table.insert(args, i, arg)
+        end
+    end
+    for option, value in pairs({
+        job = name, cache = cache, file = file.path, aid = file.audio_id, lang = file.language,
+    }) do
+        args[#args + 1] = "--script-opts-append=mpv-oped-" .. option .. "=" .. value
+    end
+    return args
+end
+
+local function run(name, done)
     local owner = file
     job = mp.command_native_async({
         name = "subprocess",
-        args = args,
+        args = worker_command(name),
         playback_only = false,
         capture_stdout = true,
         capture_stderr = true,
@@ -54,10 +98,11 @@ local function run(command, extra, done)
         job = nil
         local reply = ok and utils.parse_json(result.stdout or "")
         if not reply then
-            msg.error("Cannot run the helper " .. helper .. ": " .. tostring(err or result.error_string))
+            msg.error("Cannot run mpv in the background: " .. tostring(err or result.error_string)
+                .. " " .. (ok and result.stderr or ""))
             return
         end
-        msg.verbose(command .. ": " .. result.stdout)
+        msg.verbose(name .. ": " .. result.stdout)
         done(reply)
     end)
 end
@@ -345,7 +390,7 @@ local function apply(reply)
         local found = reply[kind]
         if found ~= nil then file.missing[kind] = nil end
         if found then
-            local section = { kind = kind, start = found.start, stop = found["end"] }
+            local section = { kind = kind, start = found.start, stop = found.stop }
             add_chapters(section)
             file.sections[#file.sections + 1] = section
         end
@@ -354,13 +399,13 @@ local function apply(reply)
 end
 
 local function analyze()
-    if job or not file or not file.looked_up or not file.playing then return end
+    if job or not file or not file.path or not file.playing then return end
     local late = mp.get_property_number("time-pos", 0) > file.duration / 2
     local first, second = "op", "ed"
     if late then first, second = second, first end
     local kind = file.missing[first] and first or file.missing[second] and second
     if kind then
-        run(kind, nil, function(reply)
+        run(kind, function(reply)
             file.missing[kind] = nil
             if reply.error then msg.warn(reply.error) end
             apply(reply)
@@ -368,7 +413,7 @@ local function analyze()
         end)
     elseif not file.prepared then
         file.prepared = true
-        run("prepare", "--next", function() end)
+        run("prepare", function() end)
     end
 end
 
@@ -394,16 +439,20 @@ mp.register_event("file-loaded", function()
         update()
         return
     end
-    file.path = local_path()
+    local path = local_path()
     local audio = mp.get_property_native("current-tracks/audio")
-    if not file.path or not audio or duration < MIN_DURATION or duration > MAX_DURATION then return end
+    if not path or not audio or duration < MIN_DURATION or duration > MAX_DURATION then return end
     if not audio.external then file.audio_id = audio.id end
     file.language = audio.lang
-    run("cached", nil, function(reply)
-        file.looked_up = true
-        apply(reply)
-        analyze()
-    end)
+    file.path = path
+    -- Loaded this late because playback waits for scripts to load.
+    require("cache").open(cache)
+    local detect = require "detect"
+    detect.setup(file.audio_id, file.language)
+    local known = { op = detect.cached(path, "op"), ed = detect.cached(path, "ed") }
+    msg.verbose("cached: " .. utils.format_json(known))
+    apply(known)
+    analyze()
 end)
 
 -- The first frame is on screen: now the disk and the CPU can be shared.

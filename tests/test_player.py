@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """End-to-end tests: the installed folder in a real mpv, with generated episodes.
 
-    ./build.sh && python3 tests/test_player.py [-k part-of-a-test-name]
+    python3 tests/test_player.py [-k part-of-a-test-name]
 
 Needs ffmpeg and a display. mpv windows open and close while it runs. Nothing
 outside a temporary folder is read or written.
 """
-import json, math, os, random, shutil, signal, socket, struct, subprocess, sys, tempfile, time, unittest
+import glob, json, math, os, random, shutil, signal, socket, struct, subprocess, sys, tempfile, time, unittest
+from worker import ROOT, work
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FOLDER = os.path.join(ROOT, "dist", "mpv-oped")
 RATE = 16000
 DURATION = 420
 # name: codec, start of the opening, start of the ending (None: not there)
@@ -140,7 +139,10 @@ class PlayerTest(unittest.TestCase):
     def setUp(self):
         self.players = []
         self.config = tempfile.mkdtemp(prefix="config-", dir=self.base)
-        shutil.copytree(FOLDER, os.path.join(self.config, "scripts", "mpv-oped"))
+        script = os.path.join(self.config, "scripts", "mpv-oped")
+        os.makedirs(script)
+        for path in glob.glob(os.path.join(ROOT, "*.lua")):
+            shutil.copy(path, script)
         with open(os.path.join(self.config, "mpv.conf"), "w") as f:
             f.write("ao=null\nosc=no\nkeep-open=yes\ngeometry=1280x720\n")
         # Stands in for any other script that uses the left button.
@@ -157,11 +159,8 @@ class PlayerTest(unittest.TestCase):
         self.players.append(Mpv(self.config, *args))
         return self.players[-1]
 
-    def helper(self, *args):
-        cache = os.path.join(self.config, "cache", "mpv", "mpv-oped")
-        out = subprocess.run([os.path.join(FOLDER, "oped"), args[0], "--cache", cache, *args[1:]],
-                             capture_output=True, text=True).stdout
-        return json.loads(out)
+    def work(self, kind, path, lang="jpn", aid=None):
+        return work(kind, os.path.join(self.config, "cache", "mpv", "mpv-oped"), path, lang, aid)
 
     def click(self, player, x, y):
         player.command("mouse", x, y)
@@ -173,12 +172,12 @@ class PlayerTest(unittest.TestCase):
         for number, (codec, opening, ending) in EPISODES.items():
             for kind, truth in (("op", opening), ("ed", ending)):
                 with self.subTest(codec=codec, kind=kind):
-                    found = self.helper(kind, "--lang", "ja", self.files[number])[kind]
+                    found = self.work(kind, self.files[number])[kind]
                     if truth is None:
                         self.assertFalse(found)
                     else:
                         self.assertAlmostEqual(found["start"], truth, delta=0.5)
-                        self.assertAlmostEqual(found["end"], truth + 90, delta=0.5)
+                        self.assertAlmostEqual(found["stop"], truth + 90, delta=0.5)
 
     def test_audio_that_starts_late(self):
         folder = os.path.join(self.config, "Test Show")
@@ -189,7 +188,7 @@ class PlayerTest(unittest.TestCase):
                         "-af", "atrim=start=1.5", "-c:a", "flac", late], check=True)
         for kind in ("op", "ed"):
             truth = EPISODES[4][1 if kind == "op" else 2]
-            self.assertAlmostEqual(self.helper(kind, "--lang", "ja", late)[kind]["start"], truth, delta=0.5)
+            self.assertAlmostEqual(self.work(kind, late)[kind]["start"], truth, delta=0.5)
 
     def test_chapters_then_cached(self):
         player = self.play(self.files[4])
@@ -203,9 +202,10 @@ class PlayerTest(unittest.TestCase):
         player = self.play("--pause", self.files[4])
         player.wait_chapters("OP", "Episode", "ED", "Episode")
         with open(player.log) as log:
-            replies = [line for line in log if '"ms"' in line]
-        self.assertIn("cached:", replies[0])
-        self.assertFalse([line for line in replies if "] op:" in line or "] ed:" in line])
+            text = log.read()
+        self.assertIn("mpv_oped] cached:", text)
+        self.assertNotIn("mpv_oped] op:", text)
+        self.assertNotIn("mpv_oped] ed:", text)
 
     def test_button_click_and_other_clicks(self):
         player = self.play(self.files[4])
@@ -319,12 +319,12 @@ class PlayerTest(unittest.TestCase):
         os.makedirs(folder, exist_ok=True)
         old = [make_episode(folder, 2), make_episode(folder, 3)]
         for kind in ("op", "ed"):
-            self.assertTrue(self.helper(kind, "--lang", "ja", old[0])[kind])
+            self.assertTrue(self.work(kind, old[0])[kind])
         for path in old:
             os.remove(path)
         new = make_episode(folder, 5)
         for kind in ("op", "ed"):
-            reply = self.helper(kind, "--lang", "ja", new)
+            reply = self.work(kind, new)
             self.assertEqual(reply["how"], "template")
             self.assertLess(reply["ms"], 1000)
 
@@ -334,11 +334,11 @@ class PlayerTest(unittest.TestCase):
         make_episode(folder, 2, tracks=("eng", "jpn"))
         make_episode(folder, 3, tracks=("eng",))
         both = make_episode(folder, 4, tracks=("jpn", "eng"))
-        self.assertTrue(self.helper("op", "--aid", "1", "--lang", "jpn", both)["op"])
+        self.assertTrue(self.work("op", both, aid=1)["op"])
         os.remove(os.path.join(folder, os.path.basename(self.files[2])))
-        self.assertFalse(self.helper("ed", "--aid", "1", "--lang", "jpn", both)["ed"])
+        self.assertFalse(self.work("ed", both, aid=1)["ed"])
 
-    def test_lone_files_streams_and_a_missing_helper(self):
+    def test_lone_files_streams_and_a_missing_mpv(self):
         folder = os.path.join(self.base, "lone")
         os.makedirs(folder, exist_ok=True)
         lone = shutil.copy(self.files[4], os.path.join(folder, "Some Film.mkv"))
@@ -348,9 +348,8 @@ class PlayerTest(unittest.TestCase):
         stream = self.play("edl://" + self.files[4])
         stream.wait_time(1, 9)
         with open(stream.log) as log:
-            self.assertNotIn('"ms"', log.read())
-        os.remove(os.path.join(self.config, "scripts", "mpv-oped", "oped"))
-        broken = self.play(self.files[4])
+            self.assertNotIn("mpv_oped] cached:", log.read())
+        broken = self.play("--script-opts=mpv-oped-mpv_path=/nowhere/mpv", self.files[4])
         broken.wait_time(1, 9)
         self.assertEqual(broken.chapters(), [])
 
@@ -358,16 +357,17 @@ class PlayerTest(unittest.TestCase):
         player = self.play(self.files[4])
         player.wait_chapters("OP", "Episode", "ED", "Episode")
         time.sleep(1)
-        self.assertEqual(self.helpers(), [])
-        # Quitting in the middle of the work ends the helper and its decoder.
+        self.assertEqual(self.workers(), [])
+        self.assertEqual(glob.glob(os.path.join(self.config, "cache", "**", "*.pcm"), recursive=True), [])
+        # Quitting in the middle of the work ends the worker.
         shutil.rmtree(os.path.join(self.config, "cache"))
         second = self.play(self.files[2])
-        second.wait("the helper", self.helpers)
+        second.wait("the worker", self.workers)
         second.process.send_signal(signal.SIGTERM)
         second.process.wait(10)
-        player.wait("the helper to end", lambda: not self.helpers(), 3)
+        player.wait("the worker to end", lambda: not self.workers(), 3)
 
-    def helpers(self):
+    def workers(self):
         found = []
         for pid in filter(str.isdigit, os.listdir("/proc")):
             try:
@@ -375,7 +375,7 @@ class PlayerTest(unittest.TestCase):
                     line = f.read()
             except OSError:
                 continue
-            if self.config in line and "oped\0" in line or ("@@oped|" in line and self.base in line):
+            if self.config in line and "mpv-oped-job=" in line:
                 found.append(line)
         return found
 
