@@ -70,8 +70,9 @@ and use `auto_skip_op`.
 
 Known limits:
 
-- An ending that starts under the last scene is not marked, because skipping it
-  would skip the scene. The same goes for a song that only one episode has.
+- An ending is not marked if much of the song plays under a scene, because
+  skipping it would skip the scene. If only its first seconds do, the section
+  starts at the cut. A song that only one episode has is not marked either.
 - An opening that starts later than about 10 minutes in is not looked for.
 - If the usual ending song plays in full while the picture goes back to the
   story, that part is skipped too. The sound does not show the difference.
