@@ -9,7 +9,6 @@ local decode = require "decode"
 local index = require "index"
 local match = require "match"
 local show = require "show"
-local subtitles = require "subtitles"
 local window = require "window"
 local ITEM, CENTER = window.ITEM, window.CENTER
 local LOUD_STEP, LOUD_PER_ITEM = window.LOUD_STEP, window.LOUD_PER_ITEM
@@ -663,7 +662,7 @@ local function ends_match(path, other, scene)
 end
 
 -- Tries the places where the files themselves look the same. Returns the same as
--- search(), or nil if that does not settle it and whether there are such places.
+-- search(), or nil if that does not settle it.
 local function search_scenes(path, kind, siblings, songs)
     local rules = KINDS[kind]
     local track = tracks[path] or cache.track(key_of(path) or "")
@@ -721,21 +720,6 @@ local function search_scenes(path, kind, siblings, songs)
             end
         end
     end
-    return nil, listened > 0
-end
-
--- How much of the `want` seconds a section can be in, or nil if somebody talks everywhere.
-local function far_enough(path, kind, want, duration, siblings)
-    local from, to = 0, min(want, duration)
-    if kind == "ed" then from, to = duration - to, duration end
-    local parts = subtitles.quiet(path, from, to, SHORTEST, { siblings[1] and siblings[1].path, siblings[2] and siblings[2].path })
-    if not parts then return want end
-    if #parts == 0 then return nil end
-    local reach = 0
-    for _, part in ipairs(parts) do reach = max(reach, kind == "op" and part.stop or duration - part.start) end
-    M.trace("%s: nobody talks for a while, the farthest %.0f s from there", kind, reach)
-    -- A sign can hide the rest of a section.
-    return min(max(reach + STANDARD[1] - SHORTEST + AROUND, KINDS[kind].windows[1]), want)
 end
 
 -- Returns the section and what settled it. Updates the list of songs.
@@ -750,34 +734,10 @@ local function search(path, kind, siblings, songs)
         end
         return section, how
     end
-    local alike = how
     local rules = KINDS[kind]
     local candidates = {} -- sections that are not certain yet, with who shares them
     local covered = {} -- the same music with voices on it, in this or in another episode
-    local most = MOST_EPISODES
-    -- How far from the start or the end of the episode the sections above reach.
-    local function farthest()
-        local far = 0
-        for _, list in ipairs { candidates, covered } do
-            for _, c in ipairs(list) do
-                far = max(far, kind == "op" and c.section.stop or tracks[path].duration - c.section.start)
-            end
-        end
-        return far
-    end
     for stage, want in ipairs(rules.windows) do
-        if stage == #rules.windows then
-            local enough = far_enough(path, kind, want, tracks[path].duration, siblings)
-            -- Lyrics can look like dialogue. Then the pictures or the audio show the song.
-            if not enough and #candidates == 0 then
-                if alike then enough = want else most = EPISODES[stage] end
-            end
-            -- What the audio has shown so far counts more, and can be a part of a long song.
-            local far = farthest()
-            if far > 0 then enough = max(enough or 0, min(far + LONGEST - SHORTEST, want)) end
-            if not enough then return false, "people talk everywhere else" end
-            want = enough
-        end
         -- Known songs first, while the audio is being decoded.
         local look, known_hit = look_for(songs, kind)
         local mine, problem = read(path, kind, want, look, ASK_SONGS)
@@ -796,19 +756,15 @@ local function search(path, kind, siblings, songs)
         for _, song in ipairs(songs) do known = known or song.kind == kind end
         local last = stage == #rules.windows or want >= duration / 2
         local reach = min(known and rules.windows[NORMAL] * 4 / 3 or want, duration / 2)
-        -- The usual ending is as far from the end everywhere.
-        if kind == "ed" then reach = min(reach, want) end
         local compared = min(EPISODES[stage], #siblings)
         -- More likely the usual song is just outside this window.
         if known and not last then compared = 0 end
-        for i = 1, last and min(most, #siblings) or compared do
+        for i = 1, last and min(MOST_EPISODES, #siblings) or compared do
             if i > compared and #candidates == 0 and #covered == 0 then break end
             local other = siblings[i].path
-            -- Only what those show is left to settle, so the others are read just that far.
-            local extent = i > compared and min(farthest() + STANDARD[1] - SHORTEST + AROUND, reach, rules.windows[NORMAL]) or reach
             -- Decoding stops early once this other episode settles it.
             local settled
-            local theirs = read(other, kind, extent, function(w)
+            local theirs = read(other, kind, i > compared and min(reach, rules.windows[NORMAL]) or reach, function(w)
                 for _, found in ipairs(shared(mine, w, kind, duration)) do
                     if found.certain and in_place(found.section, kind, duration) then
                         settled = { found }
