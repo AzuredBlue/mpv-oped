@@ -168,8 +168,8 @@ function tests.a_known_song_counts_only_as_a_whole()
     equal(detect.match_song({ start = 1000, loud = {}, items = joined(story, rest, story) }, known, "ed", 1400), nil)
 end
 
-function tests.credits_that_go_on_in_silence_match()
-    local items = joined(noise(6, 720), constant(match.SILENCE, 700))
+function tests.credits_with_a_silent_part_match()
+    local items = joined(noise(6, 720), constant(match.SILENCE, 300), noise(7, 400))
     local known = { kind = "ed", lead = 0, length = 176, items = items }
     equal(detect.match_song({ start = 1200, loud = {}, items = items }, known, "ed", 1400) ~= nil, true)
 end

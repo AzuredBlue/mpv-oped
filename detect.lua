@@ -9,10 +9,11 @@ local decode = require "decode"
 local match = require "match"
 local show = require "show"
 local window = require "window"
-local ITEM, CENTER = window.ITEM, window.CENTER
+local ITEM, CENTER, LOUD_STEP = window.ITEM, window.CENTER, window.LOUD_STEP
 local abs, ceil, floor, max, min = math.abs, math.ceil, math.floor, math.max, math.min
 
-local M = {}
+-- trace: gets what happens on the way, as for string.format. For debugging.
+local M = { trace = function() end }
 
 -- part: which part of a file it is in.
 -- windows: seconds to read there, normal, then wide. Of 501 openings and 526
@@ -37,6 +38,10 @@ local QUIET = 25
 -- An end this close to the end of the file is the end of the file: what is left is a
 -- second or two of black.
 local LEFTOVER = 4
+-- Streaming services put minutes of silent credits for the dubs behind the episode,
+-- after a jingle. With no more sound than JINGLE and at least CARDS seconds left,
+-- nothing worth watching follows.
+local JINGLE, CARDS = 5, 20
 -- Other episodes to compare with in the normal and in the wide window.
 local EPISODES = { 2, 4 }
 -- Mean bit errors up to which music is still recognisable under speech. Unrelated
@@ -126,11 +131,18 @@ end
 -- Grows a run over neighbouring audio where the same music goes on under speech.
 local function extend(run, a, b)
     local x, y, count = run.a, run.b, run.len
-    while x >= BLOCK and y >= BLOCK and match.errors(a, x - BLOCK, b, y - BLOCK, BLOCK) < AUDIBLE * BLOCK do
+    local function goes_on(i, j)
+        if match.errors(a, i, b, j, BLOCK) >= AUDIBLE * BLOCK then return false end
+        -- Silence is the same everywhere.
+        for k = i + 1, i + BLOCK do
+            if a[k] ~= match.SILENCE then return true end
+        end
+        return false
+    end
+    while x >= BLOCK and y >= BLOCK and goes_on(x - BLOCK, y - BLOCK) do
         x, y, count = x - BLOCK, y - BLOCK, count + BLOCK
     end
-    while x + count + BLOCK <= #a and y + count + BLOCK <= #b
-        and match.errors(a, x + count, b, y + count, BLOCK) < AUDIBLE * BLOCK do
+    while x + count + BLOCK <= #a and y + count + BLOCK <= #b and goes_on(x + count, y + count) do
         count = count + BLOCK
     end
     return { a = x, b = y, len = count }
@@ -350,6 +362,21 @@ local function candidate_for(candidates, section)
     return candidates[#candidates]
 end
 
+-- Adds the song that the two nearest episodes share with each other. They have been
+-- read already, and a first episode often goes without the usual opening.
+local function learn(kind, siblings, songs)
+    local first, second = tracks[siblings[1].path], tracks[siblings[2].path]
+    local a, b = first[KINDS[kind].part], second[KINDS[kind].part]
+    if not a or not b then return end
+    for _, found in ipairs(shared(a, b, kind, first.duration)) do
+        if found.certain and in_place(found.section, kind, first.duration) then
+            M.trace("%s: episodes %g and %g share a song", kind, siblings[1].number, siblings[2].number)
+            table.insert(songs, 1, make_song(kind, a, found.section, found))
+            return
+        end
+    end
+end
+
 -- Returns the section and what settled it. Updates the list of songs.
 local function search(path, kind, siblings, songs)
     local rules = KINDS[kind]
@@ -359,11 +386,15 @@ local function search(path, kind, siblings, songs)
         local hit, hit_song
         local mine, problem = read(path, kind, want, function(w, duration, checked)
             for i, song in ipairs(songs) do
+                if hit then break end
                 hit, hit_song = M.match_song(w, song, kind, duration, checked), i
-                if hit then return true end
             end
+            -- What follows an ending decides where it stops, see nothing_follows.
+            return hit and (kind == "op" or w.to_end)
         end, ASK_SONGS)
         if not mine then return nil, problem end
+        M.trace("%s: read %.0f to %.0f s, %s", kind, mine.start, window.stop(mine),
+            hit and "known song found" or "none of " .. #songs .. " known songs")
         if hit then
             table.insert(songs, 1, table.remove(songs, hit_song))
             return hit, "template"
@@ -377,7 +408,10 @@ local function search(path, kind, siblings, songs)
         local known = false
         for _, song in ipairs(songs) do known = known or song.kind == kind end
         local reach = min(known and rules.windows[1] or want, duration / 2)
-        for i = 1, min(EPISODES[stage], #siblings) do
+        local compared = min(EPISODES[stage], #siblings)
+        -- More likely the usual song is just outside the normal window.
+        if known and stage == 1 and want < duration / 2 then compared = 0 end
+        for i = 1, compared do
             local other = siblings[i].path
             -- Decoding stops early once this other episode settles it.
             local settled
@@ -393,7 +427,10 @@ local function search(path, kind, siblings, songs)
             -- An opening can be played as the ending and the other way round.
             local opposite = theirs and tracks[other][rules.other]
             if #list == 0 and opposite then list = shared(mine, opposite, kind, duration) end
+            M.trace("%s: compared with episode %g, %d shared parts", kind, siblings[i].number, #list)
             for _, found in ipairs(list) do
+                M.trace("%s:   %.2f to %.2f s, %s", kind, found.section.start, found.section.stop,
+                    found.certain and "cut like an opening or ending" or "needs a second episode")
                 local section, wanted = found.section, in_place(found.section, kind, duration)
                 if wanted and found.certain then
                     -- A known longer match means this is a cut inside it.
@@ -424,6 +461,7 @@ local function search(path, kind, siblings, songs)
             end
         end
         if want >= duration / 2 then break end
+        if stage == 1 and compared == 2 then learn(kind, siblings, songs) end
     end
     return false, "no match"
 end
@@ -433,6 +471,17 @@ local function evidence_of(siblings, songs)
     local parts = { #songs }
     for _, other in ipairs(siblings) do parts[#parts + 1] = other.path end
     return cache.hash(table.concat(parts, "|"))
+end
+
+-- Whether the episode is over after a section, see CARDS.
+local function nothing_follows(w, time, duration)
+    if duration - time < LEFTOVER then return true end
+    if duration - time < CARDS or not w or not w.to_end then return false end
+    local sound = 0
+    for i = max(floor((time - w.start) / LOUD_STEP), 0) + 1, #w.loud do
+        if w.loud[i] > QUIET then sound = sound + LOUD_STEP end
+    end
+    return sound <= JINGLE
 end
 
 -- Chooses the audio track for the calls below.
@@ -458,6 +507,8 @@ function M.find(path, kind)
     local siblings, songs = show.siblings(path, episode), cache.songs(episode.show, pick.language)
     local evidence = evidence_of(siblings, songs)
     local section = cache.outcome(key, kind, evidence)
+    M.trace("%s: show '%s' episode %g, %d other episodes, %d known songs%s", kind, episode.show, episode.number,
+        #siblings, #songs, section ~= nil and ", result already cached" or "")
     if section ~= nil then return section, "cache", 0 end
     if #siblings == 0 and #songs == 0 then return false, "nothing to compare with", 0 end
 
@@ -465,10 +516,13 @@ function M.find(path, kind)
     section, how = search(path, kind, siblings, songs)
     if section == nil then return nil, how end
     if section then
-        if section.stop > tracks[path].duration - LEFTOVER then section.stop = tracks[path].duration end
-        cache.save_songs(episode.show, pick.language, songs)
+        local track = tracks[path]
+        if nothing_follows(track.tail, section.stop, track.duration) then section.stop = track.duration end
     end
+    if #songs > 0 then cache.save_songs(episode.show, pick.language, songs) end
     cache.save_outcome(key, kind, evidence_of(siblings, songs), section)
+    M.trace("%s: %s (%s), %.0f s of audio decoded", kind,
+        section and ("%.2f to %.2f s"):format(section.start, section.stop) or "nothing", how, decoded)
     return section, how, decoded
 end
 

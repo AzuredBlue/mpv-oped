@@ -16,7 +16,8 @@ local M = {}
 local KEEP, KEEP_AUDIO = 120 * 24 * 3600, 3600
 -- Songs kept per show, the most recently used ones.
 local SONGS = 12
-local TRACK, SHOW = "oped-track-2", "oped-show-2"
+-- First words of the files. A new number makes older entries count as absent.
+local TRACK, SHOW, RESULT = "oped-track-2", "oped-show-3", "oped-result-3"
 
 local folder
 
@@ -133,15 +134,16 @@ end
 -- Result for one part: a section, false for nothing, or nil if not known. "Nothing"
 -- is forgotten when `evidence` has changed.
 function M.outcome(key, kind, evidence)
-    local text = read(key .. "." .. kind) or ""
-    local start, stop = text:match("^found (%S+) (%S+)\n")
+    local magic, text = (read(key .. "." .. kind) or ""):match("^(%S+) (.*)\n")
+    if magic ~= RESULT then return nil end
+    local start, stop = text:match("^found (%S+) (%S+)")
     if start then return { start = tonumber(start), stop = tonumber(stop) } end
-    if text == "nothing " .. evidence .. "\n" then return false end
+    if text == "nothing " .. evidence then return false end
 end
 
 function M.save_outcome(key, kind, evidence, section)
-    write(key .. "." .. kind, section and ("found %.3f %.3f\n"):format(section.start, section.stop)
-        or "nothing " .. evidence .. "\n")
+    write(key .. "." .. kind, RESULT .. (section and (" found %.3f %.3f\n"):format(section.start, section.stop)
+        or " nothing " .. evidence .. "\n"))
 end
 
 local function show_name(show, language) return M.hash(show .. "|" .. language) .. ".show" end

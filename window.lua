@@ -15,6 +15,8 @@ local LOUD_STEP = LOUD_HOP / fingerprint.RATE
 
 -- Seconds between two values.
 M.ITEM = fingerprint.HOP / fingerprint.RATE
+-- Seconds between two loudness values.
+M.LOUD_STEP = LOUD_STEP
 -- Seconds of audio that one value needs.
 M.CONTEXT = fingerprint.CONTEXT / fingerprint.RATE
 -- Middle of that audio without the frames that only smooth, from its first sample.
