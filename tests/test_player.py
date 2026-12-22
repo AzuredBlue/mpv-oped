@@ -364,6 +364,22 @@ class PlayerTest(unittest.TestCase):
         player.command("keypress", "ENTER")
         player.wait("the next file", lambda: player.get("playlist-pos") == 1)
 
+    def test_credits_inside_the_ending(self):
+        # The ending is from 330 to the end of the file.
+        for credits in (336.5, DURATION - 0.7):
+            with self.subTest(credits=credits):
+                folder = os.path.join(self.base, f"credits at {credits}", "Test Show")
+                os.makedirs(folder)
+                make_episode(folder, 5)
+                path = make_episode(folder, 3, [(0, "Scene 1"), (credits, "Credits")])
+                player = self.play(path, self.files[4])
+                chapters = player.wait_chapters("Scene 1", "OP", "Episode", "ED")
+                self.assertAlmostEqual(chapters["ED3"], 330, delta=0.5)
+                player.seek(340)
+                time.sleep(0.2)
+                player.command("keypress", "ENTER")
+                player.wait("the next file", lambda: player.get("playlist-pos") == 1)
+
     def test_other_chapters_are_kept(self):
         folder = os.path.join(self.base, "merged", "Test Show")
         os.makedirs(folder, exist_ok=True)

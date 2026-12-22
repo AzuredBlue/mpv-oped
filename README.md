@@ -71,7 +71,7 @@ without a click.
 - **Silent credits for the dubs** after the ending belong to the ending, so skipping
   it goes to the next episode. If there is a scene in between, it goes to the scene.
 - **Other chapters** are kept. The new ones are added between them, or put on
-  them if they mark the same cut.
+  them if they mark the same cut. Only a `Credits` inside the ending is removed.
 - **Nothing to compare with**: films, single files and network streams are left
   alone. Finding a song needs another episode of the same show in the same
   folder, or one that was watched before.

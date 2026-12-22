@@ -185,10 +185,21 @@ local function named_sections()
     return found, complete
 end
 
--- Adds chapters for a section and keeps every chapter that is already there. The
--- section moves onto existing chapters that mark the same cut.
+-- Adds chapters for a section and keeps those that are already there, except for
+-- credits inside an ending. The section moves onto existing chapters that mark the
+-- same cut.
 local function add_chapters(section)
     local list = mp.get_property_native("chapter-list") or {}
+    if section.kind == "ed" then
+        -- Netflix can put "Credits" some seconds into the ending, or right before the
+        -- end of the file. It would cut the ending in two.
+        local stop = section.stop < file.duration - 0.5 and section.stop - 1 or file.duration
+        for i = #list, 1, -1 do
+            local time = list[i].time
+            local inside = time >= section.start + 1 and time <= stop
+            if inside and kind_of(list[i].title) == "credits" then table.remove(list, i) end
+        end
+    end
     local function near(time)
         for _, chapter in ipairs(list) do
             if math.abs(chapter.time - time) < 1 then return chapter end
