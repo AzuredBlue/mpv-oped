@@ -737,7 +737,19 @@ local function search(path, kind, siblings, songs)
     local rules = KINDS[kind]
     local candidates = {} -- sections that are not certain yet, with who shares them
     local covered = {} -- the same music with voices on it, in this or in another episode
+    -- How far from the start or the end of the episode those reach.
+    local function farthest()
+        local far = 0
+        for _, list in ipairs { candidates, covered } do
+            for _, c in ipairs(list) do
+                far = max(far, kind == "op" and c.section.stop or tracks[path].duration - c.section.start)
+            end
+        end
+        return far
+    end
     for stage, want in ipairs(rules.windows) do
+        -- Parts of the song say where it is, and it can be a long one.
+        if stage == #rules.windows and #candidates + #covered > 0 then want = min(farthest() + LONGEST - SHORTEST, want) end
         -- Known songs first, while the audio is being decoded.
         local look, known_hit = look_for(songs, kind)
         local mine, problem = read(path, kind, want, look, ASK_SONGS)
@@ -756,15 +768,20 @@ local function search(path, kind, siblings, songs)
         for _, song in ipairs(songs) do known = known or song.kind == kind end
         local last = stage == #rules.windows or want >= duration / 2
         local reach = min(known and rules.windows[NORMAL] * 4 / 3 or want, duration / 2)
+        -- The usual ending is as far from the end everywhere.
+        if kind == "ed" then reach = min(reach, want) end
         local compared = min(EPISODES[stage], #siblings)
         -- More likely the usual song is just outside this window.
         if known and not last then compared = 0 end
-        for i = 1, last and min(MOST_EPISODES, #siblings) or compared do
+        -- When the usual song is known, others with the same music do not tell more.
+        for i = 1, last and not known and min(MOST_EPISODES, #siblings) or compared do
             if i > compared and #candidates == 0 and #covered == 0 then break end
             local other = siblings[i].path
+            -- Only those are left to settle, so further episodes are read just that far.
+            local extent = i > compared and min(farthest() + STANDARD[1] - SHORTEST + AROUND, reach, rules.windows[NORMAL]) or reach
             -- Decoding stops early once this other episode settles it.
             local settled
-            local theirs = read(other, kind, i > compared and min(reach, rules.windows[NORMAL]) or reach, function(w)
+            local theirs = read(other, kind, extent, function(w)
                 for _, found in ipairs(shared(mine, w, kind, duration)) do
                     if found.certain and in_place(found.section, kind, duration) then
                         settled = { found }
