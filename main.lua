@@ -15,7 +15,7 @@ local o = {
     auto_skip_ed = false,
     button = true,
     button_time = 6,
-    button_bottom = 16.5, -- percent of the window height below the button
+    button_bottom = 5, -- least room below the button, in percent of the window height
     mpv_path = "",
     debug = false,
 }
@@ -239,38 +239,112 @@ local function measure(text, w, h)
     if bounds and bounds.x1 then return bounds.x1 - bounds.x0 end
 end
 
+-- Options of another script. read_options warns about every option not listed here.
+local function options_of(name, options)
+    local function set(key, value)
+        if type(options[key]) == "number" then value = tonumber(value) end
+        if options[key] ~= nil and value ~= nil then options[key] = value end
+    end
+    local path = mp.find_config_file("script-opts/" .. name .. ".conf")
+    for line in path and io.lines(path) or function() end do
+        local key, value = line:match("^([^#=][^=]*)=([^\r]*)")
+        if key then set(key, value) end
+    end
+    for key, value in pairs(mp.get_property_native("script-opts")) do
+        if key:sub(1, #name + 1) == name .. "-" then set(key:sub(#name + 2), value) end
+    end
+    return options
+end
+
+local interface -- the controls in use: their name and options
+
+local function find_interface()
+    if mp.get_property_native("osc") then
+        return { name = "osc", options = options_of("osc", {
+            layout = "bottombar", barmargin = 0, scalewindowed = 1, scalefullscreen = 1, vidscale = "auto",
+        }) }
+    end
+    for _, binding in ipairs(mp.get_property_native("input-bindings") or {}) do
+        if (binding.cmd or ""):match("^script%-binding uosc/") then
+            return { name = "uosc", options = options_of("uosc", {
+                timeline_size = 40, timeline_border = 1, controls = "menu", controls_size = 32, controls_margin = 8,
+                window_border_size = 1, scale = 1, scale_fullscreen = 1.3,
+            }) }
+        end
+    end
+    return {}
+end
+
+local reported = 0 -- share of the height that the controls said they take
+
+-- Room that the controls take at the bottom while they show, in pixels. Those that
+-- hide by themselves often do not report it, so it is worked out from their options.
+local function controls_height(h, margin)
+    -- Kept when they hide, so that the button does not jump up and down.
+    if margin > 0 then reported = margin end
+    interface = interface or find_interface()
+    local i, height = interface.options, 0
+    local fullscreen = mp.get_property_native("fullscreen")
+    if interface.name == "uosc" then
+        local large = fullscreen or mp.get_property_native("window-maximized")
+        height = i.timeline_size + i.timeline_border
+        if i.controls ~= "" and i.controls ~= "never" then height = height + i.controls_margin + i.controls_size end
+        if not large and not mp.get_property_native("border") then height = height + i.window_border_size end
+        height = height * (large and i.scale_fullscreen or i.scale) * mp.get_property_number("display-hidpi-scale", 1)
+    elseif interface.name == "osc" then
+        local bar = ({ bottombar = 56, slimbottombar = 25 })[i.layout]
+        local with_window = i.vidscale == "yes"
+            or i.vidscale == "auto" and mp.get_property_native("osd-scale-by-window")
+        if bar then
+            height = (bar + i.barmargin) * (fullscreen and i.scalefullscreen or i.scalewindowed)
+                * (with_window and h / 720 or 1)
+        end
+    end
+    return math.max(height, reported * h)
+end
+
 local function layout()
     local w, h = mp.get_osd_size()
     if not active or not w or w <= 0 or h <= 0 then
         button.box = nil
         return
     end
-    local size = math.max(h / 40, 16)
-    local style = string.format("{\\an4\\fnsans-serif\\b0\\fs%.1f\\bord0\\shad0}", size)
-    local label = LABEL[active.kind]:upper()
+    local size = math.max(h / 38, 18)
+    -- The font of the player, so that the button looks like a part of it.
+    local style = string.format("{\\an4\\fn%s\\b600\\fs%.1f\\bord0\\shad0}",
+        mp.get_property("osd-font", "sans-serif"), size)
+    local label = LABEL[active.kind]
     local text_width = measure(style .. label, w, h) or size * 0.5 * #label
-    local icon, pad = size * 0.55, size * 0.7
-    local text_left = pad + icon + size * 0.4
+    local icon, pad = size * 0.5, size * 0.75
+    local text_left = pad + icon + size * 0.45
     local width, height = text_left + text_width + pad, size * 1.9
-    -- Interfaces report the room they take, but most only when their controls
-    -- never hide. The minimum keeps clear of controls that come and go: some
-    -- grow with the window and others, like uosc, have a fixed size in pixels.
     local margins = mp.get_property_native("user-data/osc/margins") or {}
-    local controls = 96 * mp.get_property_number("display-hidpi-scale", 1)
-    local below = math.max(h * o.button_bottom / 100, controls, (margins.b or 0) * h + size * 0.5)
+    local below = math.max(h * o.button_bottom / 100, controls_height(h, margins.b or 0) + size * 0.5)
     -- uosc gives the position of its volume bar here instead of a width.
     local side = margins.r or 0
     if side > 0.5 then side = 1 - side end
-    local right = w - math.max(w * 0.035, side * w + size * 0.5)
+    local right = w - math.max(w * 0.02, side * w + size * 0.5)
+    -- Whole pixels keep the thin edge sharp.
+    local x1, y1 = math.floor(right), math.floor(h - below)
     button.box = {
-        x0 = right - width, y0 = h - below - height, x1 = right, y1 = h - below,
-        style = style, label = label, text_left = text_left, pad = pad, icon = icon,
+        x0 = x1 - math.ceil(width), y0 = y1 - math.ceil(height), x1 = x1, y1 = y1,
+        style = style, label = label, text_left = text_left, pad = pad, icon = icon, radius = size * 0.25,
     }
     overlay.res_x, overlay.res_y = w, h
 end
 
 local function rectangle(x0, y0, x1, y1)
     return ("m %.1f %.1f l %.1f %.1f %.1f %.1f %.1f %.1f "):format(x0, y0, x1, y0, x1, y1, x0, y1)
+end
+
+local function rounded_rectangle(x0, y0, x1, y1, r)
+    local c = r * 0.45 -- how far the control points of the curves are from the corner
+    local curve = "l %.1f %.1f b %.1f %.1f %.1f %.1f %.1f %.1f "
+    return ("m %.1f %.1f "):format(x0 + r, y0)
+        .. curve:format(x1 - r, y0, x1 - c, y0, x1, y0 + c, x1, y0 + r)
+        .. curve:format(x1, y1 - r, x1, y1 - c, x1 - c, y1, x1 - r, y1)
+        .. curve:format(x0 + r, y1, x0 + c, y1, x0, y1 - c, x0, y1 - r)
+        .. curve:format(x0, y0 + r, x0, y0 + c, x0 + c, y0, x0 + r, y0)
 end
 
 -- A triangle and a bar: "skip to the next part".
@@ -287,13 +361,14 @@ local function draw()
         return
     end
     local function alpha(a) return string.format("&H%02X&", 255 - math.floor(a * button.opacity * 255)) end
-    -- White on see-through grey, black on orange under the cursor.
-    local fill, fill_alpha, front = "&H2B2523&", alpha(0.6), "&HFFFFFF&"
-    if button.hover then fill, fill_alpha, front = "&H0A64FF&", alpha(1), "&H000000&" end
-    local shape = "{\\an7\\pos(0,0)\\1c%s\\1a%s\\bord0\\shad0\\p1}%s{\\p0}\n"
+    -- White on see-through black, the other way round under the cursor. The thin
+    -- edge shows where the button is on a dark picture.
+    local fill, fill_alpha, front = "&H000000&", alpha(0.65), "&HFFFFFF&"
+    if button.hover then fill, fill_alpha, front = "&HFFFFFF&", alpha(1), "&H000000&" end
+    local shape = "{\\an7\\pos(0,0)\\1c%s\\1a%s\\3c&HFFFFFF&\\3a%s\\bord%d\\shad0\\p1}%s{\\p0}\n"
     local middle = (b.y0 + b.y1) / 2
-    overlay.data = shape:format(fill, fill_alpha, rectangle(b.x0, b.y0, b.x1, b.y1))
-        .. shape:format(front, alpha(1), skip_icon(b.x0 + b.pad, middle, b.icon))
+    overlay.data = shape:format(fill, fill_alpha, alpha(0.3), 1, rounded_rectangle(b.x0, b.y0, b.x1, b.y1, b.radius))
+        .. shape:format(front, alpha(1), alpha(0), 0, skip_icon(b.x0 + b.pad, middle, b.icon))
         .. string.format("%s{\\pos(%.1f,%.1f)\\1c%s\\1a%s}%s",
             b.style, b.x0 + b.text_left, middle, front, alpha(1), b.label)
     overlay:update()
@@ -379,6 +454,17 @@ local function on_mouse(_, pos)
     set_hover(over_button(pos))
 end
 
+-- While paused, the button stays, and comes back if it was hidden.
+local function on_pause(_, paused)
+    if not paused then
+        hide_timer:resume()
+    elseif not mp.get_property_native("eof-reached") then -- keep-open pauses at the end
+        hide_timer:stop()
+        set_shown(true)
+        set_hover(over_button(mouse)) -- the cursor may already be there
+    end
+end
+
 local function on_resize()
     layout()
     draw()
@@ -406,6 +492,7 @@ local function leave()
     hide_timer:kill()
     mp.unobserve_property(on_mouse)
     mp.unobserve_property(on_resize)
+    mp.unobserve_property(on_pause)
     mp.remove_key_binding("oped-skip-key")
     set_shown(false)
 end
@@ -429,7 +516,7 @@ local function enter(section)
         mp.observe_property("user-data/osc/margins", "native", on_resize)
         mp.observe_property("mouse-pos", "native", on_mouse)
         set_shown(true)
-        hide_timer:resume()
+        mp.observe_property("pause", "bool", on_pause) -- starts the timer
     end
 end
 

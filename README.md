@@ -25,7 +25,7 @@ some seconds per episode, still in the background.
 
 While an opening or ending plays, there is a button at the bottom right. Click it
 or press Enter to jump to the end of the section. The button only shows for the first
-seconds; Enter works until the section ends.
+seconds and while the video is paused; Enter works until the section ends.
 
 An ending that runs to the end of the file skips to the next playlist item.
 
@@ -41,7 +41,7 @@ Options go into `script-opts/mpv-oped.conf`:
 | `auto_skip_ed` | `no` | Skip endings and credits without asking |
 | `button` | `yes` | Show the button |
 | `button_time` | `6` | Seconds until the button hides |
-| `button_bottom` | `16.5` | Height of the button above the bottom edge, in percent of the window. Raise it if your controls cover the button |
+| `button_bottom` | `5` | Least height of the button above the bottom edge, in percent of the window. Raise it if your controls cover the button |
 | `mpv_path` | | mpv to listen with, if the running one cannot be found |
 | `debug` | `no` | Say on the console what the script is doing |
 
@@ -49,8 +49,9 @@ A key set in `input.conf` wins over `skip_key`. To bind the skip there instead:
 
     s script-binding mpv_oped/skip
 
-The button was checked with the built-in controls, uosc and ModernZ, and with no
-controls at all.
+The button sits right above the controls and uses the font of the player (`osd-font`).
+It works out the height of the built-in controls and of uosc from their options, and
+takes what others report, such as ModernZ. Without controls, it is near the bottom edge.
 
 ### Together with other scripts
 

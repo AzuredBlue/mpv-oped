@@ -214,23 +214,23 @@ class PlayerTest(unittest.TestCase):
     def test_button_click_and_other_clicks(self):
         player = self.play(self.files[4])
         player.wait_chapters("OP", "Episode", "ED", "Episode")
-        self.click(player, 1160, 595)  # not in a section: no button there
+        self.click(player, 1190, 666)  # not in a section: no button there
         player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 1)
         player.seek(100)
         time.sleep(0.4)
         self.click(player, 400, 300)  # in the section, beside the button
         player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 2)
-        player.command("mouse", 1160, 595)
+        player.command("mouse", 1190, 666)
         time.sleep(0.1)
         player.command("keydown", "MBTN_LEFT")  # dragged off the button
         player.command("mouse", 400, 300)
         player.command("keyup", "MBTN_LEFT")
         time.sleep(0.2)
         self.assertLess(player.get("time-pos"), 110)
-        self.click(player, 1160, 595)
+        self.click(player, 1190, 666)
         player.wait_time(185, 188)
         self.assertEqual(player.get("user-data/clicks"), 2)
-        self.click(player, 1160, 595)  # the button is gone
+        self.click(player, 1190, 666)  # the button is gone
         player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 3)
 
     def test_button_only_shows_for_the_first_seconds(self):
@@ -240,18 +240,61 @@ class PlayerTest(unittest.TestCase):
         player.seek(100)
         time.sleep(0.4)
         self.assertTrue(self.button_drawn(player))
-        player.command("mouse", 1160, 595)  # on its way to a click
+        player.command("mouse", 1190, 666)  # on its way to a click
         time.sleep(1.1)
         self.assertTrue(self.button_drawn(player))
         time.sleep(1.5)  # but the cursor stays there
         self.assertFalse(self.button_drawn(player))
         # Hidden: moving the mouse does not bring it back, and nothing is clickable.
-        self.click(player, 1150, 590)
+        self.click(player, 1180, 662)
         player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 1)
         time.sleep(0.4)
         self.assertFalse(self.button_drawn(player))
         player.command("keypress", "ENTER")
         player.wait_time(185, 188)
+
+    def test_button_stays_while_paused(self):
+        player = self.play("--script-opts=mpv-oped-button_time=1", self.files[3])
+        player.wait_chapters("OP", "Episode", "ED")
+        player.command("mouse", 300, 300)
+        player.seek(50)
+        time.sleep(0.4)
+        player.command("set_property", "pause", True)
+        time.sleep(1.5)
+        self.assertTrue(self.button_drawn(player))
+        player.command("set_property", "pause", False)
+        time.sleep(1.8)
+        self.assertFalse(self.button_drawn(player))
+        player.command("set_property", "pause", True)  # hidden: pausing brings it back
+        time.sleep(0.4)
+        self.assertTrue(self.button_drawn(player))
+        self.click(player, 1190, 666)
+        player.wait_time(131, 132)
+        time.sleep(0.4)
+        self.assertFalse(self.button_drawn(player))
+        player.command("set_property", "pause", False)
+        player.seek(417)
+        player.wait("the end", lambda: player.get("eof-reached"))
+        time.sleep(0.4)  # paused by keep-open: nothing left to skip
+        self.assertFalse(self.button_drawn(player))
+
+    def test_button_keeps_clear_of_the_controls(self):
+        with open(os.path.join(self.config, "scripts", "uosc.lua"), "w") as f:
+            f.write('mp.set_key_bindings({{"MBTN_RIGHT", function() end}}, "mbtn_right")\n')
+        os.mkdir(os.path.join(self.config, "script-opts"))
+        with open(os.path.join(self.config, "script-opts", "uosc.conf"), "w") as f:
+            f.write("# comment\ntimeline_size=150\ncontrols_size=32\ncolor=\nunknown=1\n")
+        player = self.play(self.files[4])
+        player.wait_chapters("OP", "Episode", "ED", "Episode")
+        player.command("mouse", 300, 300)
+        player.seek(100)
+        time.sleep(0.4)
+        self.assertFalse(self.button_drawn(player))
+        self.assertTrue(self.button_drawn(player, 720 - 191 - 9 - 36))  # above 150 + 1 + 8 + 32
+        # What the controls report wins if it is more.
+        player.command("set_property", "user-data/osc/margins", {"l": 0, "r": 0, "t": 0, "b": 0.5})
+        time.sleep(0.2)
+        self.assertTrue(self.button_drawn(player, 360 - 9 - 36))
 
     def test_debug_lines(self):
         for debug, expected in (("yes", True), ("no", False)):
@@ -262,10 +305,10 @@ class PlayerTest(unittest.TestCase):
             for line in ("compared with episode", "chapter OP set"):
                 self.assertEqual(line in output, expected, output)
 
-    def button_drawn(self, player):
+    def button_drawn(self, player, y=648):
         shot = os.path.join(self.base, "shot.png")
         player.command("screenshot-to-file", shot, "window")
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", shot, "-vf", "crop=160:50:1080:570", "-f", "rawvideo",
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", shot, "-vf", f"crop=110:30:1135:{y + 3}", "-f", "rawvideo",
                               "-pix_fmt", "gray", "-"], capture_output=True).stdout
         return max(raw) - min(raw) > 100
 
