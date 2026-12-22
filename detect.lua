@@ -73,6 +73,10 @@ local EDGE = 4
 -- Smallest share of an ending without voices. It is cut to that share, so that one
 -- can start while the last scene goes on, or the next scene before it is over.
 local ALONE = 0.7
+-- Less than PIECE seconds of an ending song with more than FAR seconds after it are no
+-- ending, unless they have a standard length: characters sing it, or it is one of several
+-- songs in long credits. Of 787 endings, that was only true for two wrong ones.
+local PIECE, FAR = 75, 60
 -- Seconds read before and after a scene that index.lua finds. If less than REST is left
 -- of the file, that is read too. Other episodes to try that with, and to listen to.
 local AROUND, REST = 10, 30
@@ -561,6 +565,13 @@ local function learn(kind, siblings, songs)
     end
 end
 
+local function is_piece(section, duration)
+    for _, standard in ipairs(STANDARD) do
+        if abs(length(section) - standard) < 0.5 then return false end
+    end
+    return length(section) < PIECE and duration - section.stop > FAR
+end
+
 -- Whether the episode is over after a section, see CARDS. Nil if more has to be read.
 local function nothing_follows(w, time, duration)
     if duration - time < LEFTOVER then return true end
@@ -878,6 +889,7 @@ function M.find(path, kind)
     if section then
         local track = tracks[path]
         if nothing_follows(track.tail, section.stop, track.duration) then section.stop = track.duration end
+        if kind == "ed" and is_piece(section, track.duration) then section, how = false, "only a piece of the song" end
     end
     if #songs > 0 then cache.save_songs(episode.show, pick.language, songs) end
     cache.save_outcome(key, kind, evidence_of(siblings, songs), section)
