@@ -205,6 +205,12 @@ class PlayerTest(unittest.TestCase):
         time.sleep(0.4)
         self.click(player, 400, 300)  # in the section, beside the button
         player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 2)
+        player.command("mouse", 1160, 595)
+        time.sleep(0.1)
+        player.command("keydown", "MBTN_LEFT")  # dragged off the button
+        player.command("mouse", 400, 300)
+        player.command("keyup", "MBTN_LEFT")
+        time.sleep(0.2)
         self.assertLess(player.get("time-pos"), 110)
         self.click(player, 1160, 595)
         player.wait_time(185, 188)

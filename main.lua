@@ -200,6 +200,12 @@ fade_timer:kill()
 
 local skip
 
+local function over_button(pos)
+    local b = button.box
+    return button.shown and b ~= nil and pos ~= nil and pos.hover
+        and pos.x >= b.x0 and pos.x <= b.x1 and pos.y >= b.y0 and pos.y <= b.y1
+end
+
 local function release_click()
     mp.remove_key_binding("oped-click")
     mp.remove_key_binding("oped-double-click")
@@ -215,7 +221,8 @@ local function set_hover(hover)
             if event.event == "down" then
                 button.pressed = true
             elseif event.event == "up" then
-                local clicked = button.pressed and button.hover
+                -- Asked for again, because a drag ends the click before on_mouse runs.
+                local clicked = button.pressed and over_button(mp.get_property_native("mouse-pos"))
                 button.pressed = false
                 if not button.hover then release_click() end
                 if clicked then skip() end
@@ -260,9 +267,7 @@ local function on_mouse(_, pos)
     mouse = pos
     if not moved and pos.hover == button.hover then return end
     if moved and pos.hover then show_button() end
-    local b = button.box
-    set_hover(button.shown and b ~= nil and pos.hover
-        and pos.x >= b.x0 and pos.x <= b.x1 and pos.y >= b.y0 and pos.y <= b.y1)
+    set_hover(over_button(pos))
 end
 
 local function on_resize()
