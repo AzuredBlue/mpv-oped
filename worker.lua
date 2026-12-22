@@ -29,6 +29,8 @@ local function work()
     local job, path = option("job"), option("file")
     if job == "prepare" then
         cache.prune()
+        detect.hurry = false
+        detect.keep(path)
         path = show.next(path)
         if path then
             detect.find(path, "op")

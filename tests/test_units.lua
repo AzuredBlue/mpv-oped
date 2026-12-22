@@ -8,7 +8,7 @@ package.path = utils.join_path(mp.get_property("working-directory"), "?.lua") ..
 local bit = bit or bit32 or require "bit"
 
 local cache, detect, fingerprint = require "cache", require "detect", require "fingerprint"
-local match, show, window = require "match", require "show", require "window"
+local index, match, show, window = require "index", require "match", require "show", require "window"
 
 local temporary = os.tmpname()
 os.remove(temporary)
@@ -266,6 +266,51 @@ function tests.an_episode_with_voices_on_the_song_confirms_it()
     -- Not without a third episode, and never if the voices are in this one.
     equal(detect.find(season("Alone", { {}, {}, false }), "ed"), false)
     equal(detect.find(season("Covered", { { { 200, 300 } }, {}, {} }), "ed"), false)
+end
+
+-- A Matroska file without content whose index has a keyframe every second. `sizes` are the
+-- bytes between them.
+local function matroska(name, sizes)
+    local function number(value, count)
+        local out = ""
+        for _ = 1, count do out, value = string.char(value % 256) .. out, math.floor(value / 256) end
+        return out
+    end
+    local function element(id, content) return id .. "\1" .. number(#content, 7) .. content end
+    local cues, position = {}, 0
+    for second = 0, #sizes do
+        cues[#cues + 1] = element("\187", element("\179", number(second * 1000, 4))
+            .. element("\183", element("\247", "\1") .. element("\241", number(position, 6))))
+        position = position + (sizes[second + 1] or 0)
+    end
+    local tracks = element("\22\84\174\107", element("\174", element("\215", "\1") .. element("\131", "\1")))
+    local function seek_head(place)
+        return element("\17\77\155\116", element("\77\187",
+            element("\83\171", "\28\83\187\107") .. element("\83\172", number(place, 4))))
+    end
+    local path = cache.path(name)
+    local file = io.open(path, "wb")
+    file:write(element("\26\69\223\163", ""), "\24\83\128\103\1\255\255\255\255\255\255\255",
+        seek_head(#seek_head(0) + #tracks), tracks, element("\28\83\187\107", table.concat(cues)))
+    file:close()
+    return path
+end
+
+function tests.the_same_scene_shows_in_the_index()
+    local function sizes(seed, count)
+        local out = noise(seed, count)
+        for i, v in ipairs(out) do out[i] = 200000 + v % 2000000 end
+        return out
+    end
+    local scene = sizes(6, 90)
+    local first = matroska("a.mkv", joined(sizes(1, 40), scene, sizes(2, 900)))
+    local second = matroska("b.mkv", joined(sizes(3, 100), scene, sizes(4, 900)))
+    local found = index.same(first, second, false, 720)
+    near(found.start, 40, 2)
+    near(found.stop, 130, 2)
+    equal(found.shift, 60)
+    equal(index.same(first, matroska("c.mkv", sizes(5, 1000)), false, 720), nil)
+    equal(index.same(first, cache.path("missing.mkv"), false, 720), nil)
 end
 
 function tests.credits_with_a_silent_part_match()

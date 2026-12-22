@@ -95,17 +95,21 @@ between jobs nothing else runs.
 
 The second mpv runs `worker.lua`, which
 
-1. decodes the first or last few minutes of audio (`decode.lua`);
-2. turns it into a Chromaprint fingerprint, 32 bits for every 0.12 seconds
+1. looks for the same scene in this and in the nearest episodes without decoding
+   anything (`index.lua`). Matroska files list their keyframes, and that shows how much
+   data every second takes. It is nearly the same for the same scene;
+2. decodes the audio there (`decode.lua`): of an opening only its beginning and its end,
+   of an ending all of it. If there is no such scene, or the audio does not agree, or it
+   is another kind of file, it reads the first or last few minutes instead, and widens
+   that in two steps up to the first twelve or the last eight minutes;
+3. turns it into a Chromaprint fingerprint, 32 bits for every 0.12 seconds
    (`fingerprint.lua`);
-3. compares it with the openings and endings already known for this show, while
+4. compares it with the openings and endings already known for this show, while
    still decoding, and stops at the first hit (`detect.lua`, `match.lua`);
-4. otherwise compares it with the nearest episodes. A match of a standard length
+5. otherwise compares it with the nearest episodes. A match of a standard length
    (90 or 60 seconds) between two cuts is accepted at once. Anything else needs a
    second episode that agrees, and up to ten are asked if the first ones only have
    part of the song or talk over it;
-5. widens the search in two steps if nothing was found, up to the first twelve or the
-   last eight minutes;
 6. places both ends on the silence around the cuts, or where the two episodes start
    and stop sounding the same;
 7. compares how loud the song is in both. A voice on top of it shows as a difference,
