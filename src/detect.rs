@@ -526,7 +526,7 @@ fn shared(a: &Window, b: &Window, kind: Kind, duration: f64) -> Vec<Shared> {
         }
         let shift = b.time(run.b_start) - a.time(run.a_start);
         let quiet = |t: f64| a.loudness(t).max(b.loudness(t + shift));
-        let (section, certain) = place(span(&run, a, duration), duration, &quiet);
+        let (section, certain) = place(kind, span(&run, a, duration), duration, &quiet);
         let clear = obscured(&run, &a.items, &b.items) <= kind.obscured();
         if clear && LENGTH.contains(&section.length()) {
             out.push(Shared {
@@ -599,11 +599,23 @@ fn span(run: &Run, w: &Window, duration: f64) -> Section {
 /// or a card that follows in both episodes. A standard length whose ends fall on
 /// a gap in both episodes settles all of that. `loudness` is that of the louder
 /// episode.
-fn place(run: Section, duration: f64, loudness: &dyn Fn(f64) -> f64) -> (Section, bool) {
+///
+/// Some shows play the same prologue before every opening. The opening is then the
+/// last part of the run. Endings are the other way round: more credits follow them.
+fn place(
+    kind: Kind,
+    run: Section,
+    duration: f64,
+    loudness: &dyn Fn(f64) -> f64,
+) -> (Section, bool) {
     const STEP: f64 = 0.025;
     let mut best: Option<(f64, Section)> = None;
     for length in STANDARD {
-        for k in -120..=480 {
+        let reach = match kind {
+            Kind::Op if length == STANDARD[0] => (run.length() - length + 3.0).max(12.0),
+            _ => 12.0,
+        };
+        for k in -120..=(reach / STEP) as i32 {
             let start = run.start + k as f64 * STEP;
             for extra in [-0.1, -0.05, 0.0, 0.05, 0.1] {
                 let end = start + length + extra;
@@ -617,7 +629,7 @@ fn place(run: Section, duration: f64, loudness: &dyn Fn(f64) -> f64) -> (Section
                 let (at_start, at_end) = (loudness(start), loudness(end));
                 // Audio can run right up to a cut on one side, but not on a side
                 // where the run goes on, and not for the less common length.
-                let strict = length < 90.0;
+                let strict = length < 90.0 || start > run.start + 12.0;
                 let start_ok = at_start <= QUIET || (!strict && start < run.start + 1.0);
                 let end_ok = at_end <= QUIET || (!strict && end > run.end - 1.5);
                 if !start_ok || !end_ok || at_start.min(at_end) > QUIET {
@@ -745,7 +757,12 @@ mod tests {
 
     #[test]
     fn a_standard_length_between_two_cuts_is_certain() {
-        let (s, certain) = place(section(100.7, 189.6), 1420.0, &cuts(&[100.0, 190.0]));
+        let (s, certain) = place(
+            Kind::Op,
+            section(100.7, 189.6),
+            1420.0,
+            &cuts(&[100.0, 190.0]),
+        );
         assert!(certain);
         assert!(
             (s.start - 100.0).abs() < 0.3 && (s.end - 190.0).abs() < 0.3,
@@ -755,14 +772,33 @@ mod tests {
 
     #[test]
     fn a_jingle_after_the_section_is_left_out() {
-        let (s, certain) = place(section(100.7, 199.5), 1420.0, &cuts(&[100.0, 190.0, 200.0]));
+        let (s, certain) = place(
+            Kind::Op,
+            section(100.7, 199.5),
+            1420.0,
+            &cuts(&[100.0, 190.0, 200.0]),
+        );
         assert!(certain);
         assert!((s.end - 190.0).abs() < 0.3, "{s:?}");
     }
 
     #[test]
+    fn a_prologue_before_every_opening_is_left_out() {
+        let quiet = cuts(&[56.0, 90.0, 180.0]);
+        let (s, certain) = place(Kind::Op, section(56.6, 180.0), 1420.0, &quiet);
+        assert!(certain);
+        assert!(
+            (s.start - 90.0).abs() < 0.3 && (s.end - 180.0).abs() < 0.3,
+            "{s:?}"
+        );
+        // The first part of an ending is the ending itself.
+        let (s, _) = place(Kind::Ed, section(56.6, 180.0), 1420.0, &quiet);
+        assert!((s.start - 56.0).abs() < 0.3, "{s:?}");
+    }
+
+    #[test]
     fn shared_audio_without_cuts_is_not_certain() {
-        let (s, certain) = place(section(300.0, 370.0), 1420.0, &cuts(&[]));
+        let (s, certain) = place(Kind::Op, section(300.0, 370.0), 1420.0, &cuts(&[]));
         assert!(!certain);
         assert!(
             (s.start - 300.0).abs() < 1.0 && (s.end - 370.0).abs() < 1.0,

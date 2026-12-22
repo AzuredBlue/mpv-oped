@@ -180,6 +180,17 @@ class PlayerTest(unittest.TestCase):
                         self.assertAlmostEqual(found["start"], truth, delta=0.5)
                         self.assertAlmostEqual(found["end"], truth + 90, delta=0.5)
 
+    def test_audio_that_starts_late(self):
+        folder = os.path.join(self.config, "Test Show")
+        os.mkdir(folder)
+        shutil.copy(self.files[3], folder)
+        late = os.path.join(folder, os.path.basename(self.files[4]))
+        subprocess.run(["ffmpeg", "-v", "error", "-i", self.files[4], "-map", "0", "-c:v", "copy",
+                        "-af", "atrim=start=1.5", "-c:a", "flac", late], check=True)
+        for kind in ("op", "ed"):
+            truth = EPISODES[4][1 if kind == "op" else 2]
+            self.assertAlmostEqual(self.helper(kind, "--lang", "ja", late)[kind]["start"], truth, delta=0.5)
+
     def test_chapters_then_cached(self):
         player = self.play(self.files[4])
         chapters = player.wait_chapters("OP", "Episode", "ED", "Episode")

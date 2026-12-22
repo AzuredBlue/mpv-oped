@@ -86,7 +86,7 @@ impl Decoder {
             }
         }
         self.run(file, pick, false, start, length, sink)?
-            .ok_or_else(|| format!("no {} audio track", pick.language))
+            .ok_or_else(|| "no matching audio in the part that was read".into())
     }
 
     /// `None` when the file has no track that fits.
@@ -124,6 +124,14 @@ impl Decoder {
             "--term-playing-msg={MARK}${{current-tracks/audio/lang}}|${{=duration}}"
         ));
         command.arg(format!("--start={start:.6}"));
+        if start >= 0.0 {
+            // Some tracks start later than the file. Silence in front of them keeps
+            // the times right.
+            command.arg(format!(
+                "--af=format=channels=mono:srate=11025:format=s16,lavfi=[aresample=first_pts={:.0}]",
+                start * 11025.0
+            ));
+        }
         if let Some(length) = length {
             command.arg(format!("--length={length:.6}"));
         }
