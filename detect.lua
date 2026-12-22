@@ -548,6 +548,18 @@ local function learn(kind, siblings, songs)
     end
 end
 
+-- Whether the episode is over after a section, see CARDS. Nil if more has to be read.
+local function nothing_follows(w, time, duration)
+    if duration - time < LEFTOVER then return true end
+    if duration - time < CARDS or not w then return false end
+    local sound = 0
+    for i = max(floor((time - w.start) / LOUD_STEP), 0) + 1, #w.loud do
+        if w.loud[i] > QUIET then sound = sound + LOUD_STEP end
+        if sound > JINGLE then return false end
+    end
+    return w.to_end or nil
+end
+
 -- Returns the section and what settled it. Updates the list of songs.
 local function search(path, kind, siblings, songs)
     local rules = KINDS[kind]
@@ -561,8 +573,8 @@ local function search(path, kind, siblings, songs)
                 if hit then break end
                 hit, hit_song = M.match_song(w, song, kind, duration, checked), i
             end
-            -- What follows an ending decides where it stops, see nothing_follows.
-            return hit and (kind == "op" or w.to_end)
+            -- What follows an ending decides where it stops.
+            return hit and (kind == "op" or nothing_follows(w, hit.stop, duration) ~= nil)
         end, ASK_SONGS)
         if not mine then return nil, problem end
         M.trace("%s: read %.0f to %.0f s, %s", kind, mine.start, window.stop(mine),
@@ -575,12 +587,12 @@ local function search(path, kind, siblings, songs)
         if duration < M.SHORTEST_EPISODE or duration >= M.LONGEST_EPISODE then return false, "not an episode" end
 
         -- When the show's usual song is known and not here, only a new one is left to
-        -- find. Some neighbour has that at a usual time, so the wide window of all of
-        -- them is not worth reading.
+        -- find. Some neighbour has that not much later than usual, so the wide window of
+        -- all of them is not worth reading.
         local known = false
         for _, song in ipairs(songs) do known = known or song.kind == kind end
         local last = stage == #rules.windows or want >= duration / 2
-        local reach = min(known and rules.windows[NORMAL] or want, duration / 2)
+        local reach = min(known and rules.windows[NORMAL] * 4 / 3 or want, duration / 2)
         local compared = min(EPISODES[stage], #siblings)
         -- More likely the usual song is just outside this window.
         if known and not last then compared = 0 end
@@ -660,17 +672,6 @@ local function evidence_of(siblings, songs)
     local parts = { #songs }
     for _, other in ipairs(siblings) do parts[#parts + 1] = other.path end
     return cache.hash(table.concat(parts, "|"))
-end
-
--- Whether the episode is over after a section, see CARDS.
-local function nothing_follows(w, time, duration)
-    if duration - time < LEFTOVER then return true end
-    if duration - time < CARDS or not w or not w.to_end then return false end
-    local sound = 0
-    for i = max(floor((time - w.start) / LOUD_STEP), 0) + 1, #w.loud do
-        if w.loud[i] > QUIET then sound = sound + LOUD_STEP end
-    end
-    return sound <= JINGLE
 end
 
 -- Chooses the audio track for the calls below.
