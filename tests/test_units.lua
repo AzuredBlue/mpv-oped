@@ -218,6 +218,46 @@ function tests.an_ending_with_voices_in_the_middle_is_not_skipped()
     equal(detect.match_song(episode(0, { { 100, 30 }, { 400, 30 } }), known("ed"), "ed", 1190), nil)
 end
 
+-- Stores episodes with 74 s of the song, which is no usual length, and returns the first.
+-- The last argument has the voices of each episode, or false if it has no song.
+local function season(name, songs)
+    local first
+    for n, voices in ipairs(songs) do
+        local with = episode(120, voices or nil)
+        local scene, sound = noise(40 + n, #with.items), levels(40 + n, #with.items)
+        for i = 1, #with.loud do
+            local item = math.ceil(i / window.LOUD_PER_ITEM)
+            if not voices or item <= STORY + 120 or item > STORY + SONG then
+                with.items[item], with.loud[i] = scene[item], sound[i] - 10 * n
+            end
+        end
+        local w = {
+            start = 500, to_end = true,
+            items = joined(noise(20 + n, 2500), with.items),
+            -- A value stands for the sound a second after its place.
+            loud = joined(levels(20 + n, 2500), levels(60 + n, 9), with.loud),
+        }
+        local path = cache.path(("%s - %02d.mkv"):format(name, n))
+        local file = io.open(path, "w")
+        file:write(n)
+        file:close()
+        cache.save_track(cache.key(path, "ja"), { duration = window.stop(w), tail = w })
+        first = first or path
+    end
+    return first
+end
+
+function tests.an_episode_with_voices_on_the_song_confirms_it()
+    detect.setup(nil, "ja")
+    local start = window.time({ start = 500 }, 2500 + STORY + 120)
+    local found = detect.find(season("Confirmed", { {}, {}, { { 200, 300 } } }), "ed")
+    near(found.start, start, 0.2)
+    near(found.stop, start + (SONG - 120) * window.ITEM, 0.2)
+    -- Not without a third episode, and never if the voices are in this one.
+    equal(detect.find(season("Alone", { {}, {}, false }), "ed"), false)
+    equal(detect.find(season("Covered", { { { 200, 300 } }, {}, {} }), "ed"), false)
+end
+
 function tests.credits_with_a_silent_part_match()
     local items = joined(noise(6, SONG), constant(match.SILENCE, 300), noise(7, STORY))
     local loud = joined(levels(6, SONG), constant(0, 300 * window.LOUD_PER_ITEM), levels(7, STORY))

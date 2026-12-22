@@ -41,8 +41,10 @@ local LEFTOVER = 4
 -- after a jingle. With no more sound than JINGLE and at least CARDS seconds left,
 -- nothing worth watching follows.
 local JINGLE, CARDS = 5, 20
--- Other episodes to compare with in each window.
-local EPISODES = { 1, 2, 4 }
+-- Other episodes to compare with in each window, and in the last one if those have the
+-- song, but do not settle it. Some shows have several cuts of a song, or often talk
+-- over it.
+local EPISODES, MOST_EPISODES = { 1, 2, 4 }, 10
 -- Mean bit errors up to which music is still recognisable under speech. Unrelated
 -- audio stays above 13 over a few seconds.
 local AUDIBLE = 12
@@ -277,12 +279,13 @@ end
 -- { section =, shift = how far the other clock is ahead, first =, last = the values
 --   that matched, certain = cut like a TV section, so one other episode is enough,
 --   trimmed = only the part of an ending in which nothing else is heard }
+-- and a list of the parts that have something else on top in one of the two.
 local function shared(a, b, kind, duration)
     local runs = match.runs(a.items, b.items, floor(SHORTEST / 2 / ITEM))
     for _, run in ipairs(runs) do
         if run.len * ITEM > LONGEST then return {} end -- the same episode twice
     end
-    local out = {}
+    local out, covered = {}, {}
     for _, run in ipairs(runs) do
         run = extend(run, a.items, b.items)
         -- Cut off by the edge of what has been read, not by the episode.
@@ -309,6 +312,7 @@ local function shared(a, b, kind, duration)
             elseif obscured(run, a.items, b.items) > OBSCURED then
                 section = nil
             end
+            if not section then covered[#covered + 1] = whole end
             if section and length(section) >= SHORTEST and length(section) < LONGEST then
                 local trimmed = section.start ~= whole.start or section.stop ~= whole.stop
                 out[#out + 1] = {
@@ -318,7 +322,7 @@ local function shared(a, b, kind, duration)
             end
         end
     end
-    return out
+    return out, covered
 end
 
 -- Known songs ----------------------------------------------------------------
@@ -531,6 +535,7 @@ end
 local function search(path, kind, siblings, songs)
     local rules = KINDS[kind]
     local candidates = {} -- sections that are not certain yet, with who shares them
+    local covered = {} -- the same music with voices on it, in this or in another episode
     for stage, want in ipairs(rules.windows) do
         -- Known songs first, while the audio is being decoded.
         local hit, hit_song
@@ -562,7 +567,8 @@ local function search(path, kind, siblings, songs)
         local compared = min(EPISODES[stage], #siblings)
         -- More likely the usual song is just outside this window.
         if known and not last then compared = 0 end
-        for i = 1, compared do
+        for i = 1, last and min(MOST_EPISODES, #siblings) or compared do
+            if i > compared and #candidates == 0 and #covered == 0 then break end
             local other = siblings[i].path
             -- Decoding stops early once this other episode settles it.
             local settled
@@ -574,7 +580,9 @@ local function search(path, kind, siblings, songs)
                     end
                 end
             end, ASK_EPISODES)
-            local list = settled or theirs and shared(mine, theirs, kind, duration) or {}
+            local list, some = settled or {}, {}
+            if theirs and not settled then list, some = shared(mine, theirs, kind, duration) end
+            for _, section in ipairs(some) do covered[#covered + 1] = { path = other, section = section } end
             -- An opening can be played as the ending and the other way round.
             local opposite = theirs and tracks[other][rules.other]
             if #list == 0 and opposite then list = shared(mine, opposite, kind, duration) end
@@ -609,6 +617,15 @@ local function search(path, kind, siblings, songs)
                         local whole = not found.trimmed and confirmed(c, kind)
                         if whole then table.insert(songs, 1, make_song(kind, mine, c.section, found)) end
                         if whole or kind == "ed" then return c.section, "episodes" end
+                    end
+                end
+            end
+            -- One episode shows where nobody talks, and a second one with voices still
+            -- shows that this is the song of the show.
+            for _, c in ipairs(kind == "ed" and candidates or {}) do
+                for _, heard in ipairs(covered) do
+                    if heard.path ~= c.votes[1].path and overlap(heard.section, c.section) > length(c.section) / 2 then
+                        return c.section, "episodes"
                     end
                 end
             end

@@ -102,7 +102,8 @@ The second mpv runs `worker.lua`, which
    still decoding, and stops at the first hit (`detect.lua`, `match.lua`);
 4. otherwise compares it with the nearest episodes. A match of a standard length
    (90 or 60 seconds) between two cuts is accepted at once. Anything else needs a
-   second episode that agrees;
+   second episode that agrees, and up to ten are asked if the first ones only have
+   part of the song or talk over it;
 5. widens the search in two steps if nothing was found, up to the first twelve or the
    last eight minutes;
 6. places both ends on the silence around the cuts, or where the two episodes start
