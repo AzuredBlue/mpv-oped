@@ -18,6 +18,8 @@ const MAGIC: &[u8] = b"oped-show-1\n";
 /// An OP or ED known from an earlier episode.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Template {
+    /// What it was found as. It can still turn up as the other one.
+    pub kind: Kind,
     /// Seconds from the start of the section to the first value.
     pub lead: f64,
     pub length: f64,
@@ -121,9 +123,11 @@ impl Cache {
                 let mut r = Reader(bytes.strip_prefix(MAGIC)?);
                 let mut out = Vec::new();
                 while !r.0.is_empty() {
+                    let kind = if r.u32()? == 0 { Kind::Op } else { Kind::Ed };
                     let (lead, length) = (r.f64()?, r.f64()?);
                     let n = r.u32()? as usize;
                     out.push(Template {
+                        kind,
                         lead,
                         length,
                         items: r.u32s(n)?,
@@ -137,6 +141,7 @@ impl Cache {
     pub fn save_templates(&self, show: &str, language: &str, templates: &[Template]) {
         let mut out = MAGIC.to_vec();
         for t in templates.iter().take(TEMPLATES) {
+            out.extend((t.kind as u32).to_le_bytes());
             out.extend(t.lead.to_le_bytes());
             out.extend(t.length.to_le_bytes());
             out.extend((t.items.len() as u32).to_le_bytes());
@@ -200,7 +205,7 @@ mod tests {
     #[test]
     fn templates_round_trip() {
         let c = cache("templates");
-        let t = Template { lead: 0.4, length: 90.0, items: vec![1, 2, u32::MAX] };
+        let t = Template { kind: Kind::Ed, lead: 0.4, length: 90.0, items: vec![1, 2, u32::MAX] };
         c.save_templates("show", "ja", std::slice::from_ref(&t));
         assert_eq!(c.templates("show", "ja"), [t]);
         assert_eq!(c.templates("show", "en"), []);

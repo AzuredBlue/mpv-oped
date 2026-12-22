@@ -11,6 +11,7 @@ local o = {
     auto_skip_ed = false,
     button = true,
     button_time = 6,
+    button_bottom = 16.5, -- percent of the window height below the button
     mpv_path = "",
 }
 require("mp.options").read_options(o, "mpv-oped")
@@ -145,11 +146,16 @@ local function layout()
     local label = LABEL[active.kind]
     local text_width = measure(style .. label, w, h) or size * 0.5 * #label
     local width, height = text_width + size * 1.8, size * 2
-    -- Above the controls of uosc and the stock OSC, which report their height
-    -- while they are visible. The fixed part leaves room for them when hidden.
+    -- Interfaces report the room they take, but most only when their controls
+    -- never hide. The minimum keeps clear of controls that come and go: some
+    -- grow with the window and others, like uosc, have a fixed size in pixels.
     local margins = mp.get_property_native("user-data/osc/margins") or {}
-    local below = math.max(h * 0.14, (margins.b or 0) * h + size * 0.5)
-    local right = w - math.max(w * 0.035, (margins.r or 0) * w + size * 0.5)
+    local controls = 96 * mp.get_property_number("display-hidpi-scale", 1)
+    local below = math.max(h * o.button_bottom / 100, controls, (margins.b or 0) * h + size * 0.5)
+    -- uosc gives the position of its volume bar here instead of a width.
+    local side = margins.r or 0
+    if side > 0.5 then side = 1 - side end
+    local right = w - math.max(w * 0.035, side * w + size * 0.5)
     button.box = {
         x0 = right - width, y0 = h - below - height, x1 = right, y1 = h - below,
         size = size, style = style, label = label,

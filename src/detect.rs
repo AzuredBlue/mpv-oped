@@ -39,8 +39,8 @@ impl Kind {
     }
 
     /// Seconds to read from the start or from the end: normal, then wide.
-    /// In 1000 episodes with known chapters, the normal window holds 95% of the
-    /// sections and the wide one 99%.
+    /// Of 501 openings and 526 endings with known chapters, the normal window
+    /// holds 95% and the wide one more than 98%.
     fn windows(self) -> [f64; 2] {
         match self {
             Kind::Op => [360.0, 720.0],
@@ -66,7 +66,13 @@ impl Section {
         self.start - 2.0 < other.start && other.end < self.end + 2.0
     }
     fn near(self, other: Section) -> bool {
-        (self.start - other.start).abs() < 2.0 && (self.end - other.end).abs() < 2.0
+        (self.start - other.start).abs() < 4.0 && (self.end - other.end).abs() < 4.0
+    }
+    fn common(self, other: Section) -> Section {
+        Section {
+            start: self.start.max(other.start),
+            end: self.end.min(other.end),
+        }
     }
 }
 
@@ -224,13 +230,15 @@ impl<'a> Finder<'a> {
                 Kind::Op => s.section.start < duration / 2.0,
                 Kind::Ed => s.section.end > duration / 2.0,
             };
-            // With templates at hand, only a song that is new to the show is left
-            // to find. Its neighbours have it at a usual time too.
-            let others = if stage > 0 && !templates.is_empty() { 0 } else { EPISODES[stage] };
-            for (_, other) in siblings.iter().take(others) {
+            // When the show's usual song is known and not here, only a new one is
+            // left to find. Some neighbour has that at a usual time, so the wide
+            // window of all of them is not worth reading.
+            let known = templates.iter().any(|t| t.kind == kind);
+            let theirs = if known { kind.windows()[0] } else { want };
+            for (_, other) in siblings.iter().take(EPISODES[stage]) {
                 // Decoding stops early once this other episode settles it.
                 let mut settled = None;
-                let theirs = self.window(other, kind, want.min(duration / 2.0), &mut |window, _| {
+                let theirs = self.window(other, kind, theirs.min(duration / 2.0), &mut |window, _| {
                     settled = shared(&mine, window, kind, duration)
                         .into_iter()
                         .find(|s| s.certain && in_place(s));
@@ -258,7 +266,7 @@ impl<'a> Finder<'a> {
                                 && c.section.length() > s.section.length() + 5.0
                         };
                         if !candidates.iter().any(inside) {
-                            templates.insert(0, template(&mine, s.section, &s.items));
+                            templates.insert(0, template(kind, &mine, s.section, &s.items));
                             return Ok(Some((s.section, "episodes")));
                         }
                     }
@@ -273,12 +281,15 @@ impl<'a> Finder<'a> {
                             candidates.len() - 1
                         });
                     let candidate = &mut candidates[at];
+                    // Each episode can share a second or two more, such as a sound
+                    // that varies. Only what all have is the section.
+                    candidate.section = candidate.section.common(s.section);
                     if candidate.votes.iter().all(|(path, _)| path != other) {
                         candidate.votes.push((other.clone(), s.shift));
                     }
                     if candidate.votes.len() >= 2 && self.confirmed(&candidates[at], kind) {
                         let section = candidates[at].section;
-                        templates.insert(0, template(&mine, section, &s.items));
+                        templates.insert(0, template(kind, &mine, section, &s.items));
                         return Ok(Some((section, "episodes")));
                     }
                 }
@@ -628,12 +639,18 @@ fn place(run: Section, duration: f64, loudness: &dyn Fn(f64) -> f64) -> (Section
 }
 
 /// Keeps the values that lie inside the section and matched another episode.
-fn template(w: &Window, section: Section, matched: &std::ops::Range<usize>) -> Template {
+fn template(
+    kind: Kind,
+    w: &Window,
+    section: Section,
+    matched: &std::ops::Range<usize>,
+) -> Template {
     let first = ((section.start - w.start) / ITEM).ceil().max(0.0) as usize;
     let last = ((section.end - w.start - 2.0 * CENTER) / ITEM).floor().max(0.0) as usize;
     let first = first.max(matched.start);
     let last = last.min(matched.end).max(first);
     Template {
+        kind,
         lead: w.start + first as f64 * ITEM - section.start,
         length: section.length(),
         items: w.items[first..last].to_vec(),
@@ -662,7 +679,9 @@ const CLEAR: f64 = 0.6;
 /// A template counts only as a whole. An ending that starts under a scene or an
 /// insert song in the middle of one would match in part.
 fn match_template(w: &Window, t: &Template, kind: Kind, duration: f64) -> Option<Section> {
-    let need = (t.items.len() as f64 * CLEAR) as usize;
+    // Credits can go on in silence, which never counts as a match.
+    let audible = t.items.iter().filter(|v| **v != matcher::SILENCE).count();
+    let need = (audible as f64 * CLEAR) as usize;
     let run = *matcher::runs(&w.items, &t.items, need).first()?;
     let grown = extend(run, &w.items, &t.items);
     let whole = grown.b_start <= BLOCK && grown.b_start + grown.len + BLOCK >= t.items.len();
