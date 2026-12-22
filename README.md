@@ -111,7 +111,7 @@ The second mpv runs `worker.lua`, which
    second episode that agrees, and up to ten are asked if the first ones only have
    part of the song or talk over it;
 6. places both ends on the silence around the cuts, or where the two episodes start
-   and stop sounding the same;
+   and stop sounding the same, and then on the exact cut if the index of the file has it;
 7. compares how loud the song is in both. A voice on top of it shows as a difference,
    and an ending is only marked where there is none.
 

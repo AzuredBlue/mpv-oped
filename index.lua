@@ -4,6 +4,8 @@
 -- tell how many bytes each second takes, and the same scene takes about the same in
 -- every episode. The index is a few kilobytes, the audio of a song is spread over a
 -- hundred megabytes of video. It is only a hint: the audio still has to agree.
+--
+-- Most encoders also put a keyframe on every cut, so the index has the exact times.
 
 local abs, ceil, floor, log = math.abs, math.ceil, math.floor, math.log
 local max, min, sqrt = math.max, math.min, math.sqrt
@@ -21,6 +23,9 @@ local SHORTEST = 55
 -- Silent credits at the end of a file take this much less than its usual seconds, and
 -- are the same in every episode.
 local EMPTY = 0.8
+-- Seconds that a cut can be away from a time found in the audio, if there is one at both
+-- ends of a section with its length between them, and for each end alone.
+local NEAR_BOTH, NEAR = 1, 0.6
 -- Everything in front of the first cluster fits in here, apart from attachments.
 local HEAD = 65536
 local SEGMENT, SEEK_HEAD, SEEK, SEEK_ID, SEEK_POSITION = 0x18538067, 0x114D9B74, 0x4DBB, 0x53AB, 0x53AC
@@ -134,6 +139,25 @@ local function read(file)
     return times, positions
 end
 
+-- The keyframes that are there for a cut. The others follow at a fixed distance, which
+-- more than COMMON of them have.
+local COMMON = 0.15
+local function cuts_of(times)
+    local count, common = {}, {}
+    local function gap(i) return floor((times[i] - times[i - 1]) * 100 + 0.5) end
+    for i = 2, #times do count[gap(i)] = (count[gap(i)] or 0) + 1 end
+    for distance, number in pairs(count) do
+        if number > COMMON * #times then
+            for near = distance - 2, distance + 2 do common[near] = true end
+        end
+    end
+    local out = { times[1] }
+    for i = 2, #times do
+        if not common[gap(i)] then out[#out + 1] = times[i] end
+    end
+    return out
+end
+
 -- Logarithm of the bytes in every second of a file, or false, and how many seconds there
 -- are before silent credits. Kept, since the opening and the ending need it.
 local rates = {}
@@ -159,8 +183,33 @@ local function rate_of(path)
     table.sort(sorted)
     out.used = #out
     while out.used > 0 and out[out.used] < sorted[ceil(#out / 2)] - EMPTY do out.used = out.used - 1 end
+    out.cuts = cuts_of(times)
     rates[path] = out
     return out
+end
+
+-- Moves the ends of a section to the cuts next to them, where the index has them.
+function M.snap(path, section)
+    local rate = rate_of(path)
+    if not rate then return section end
+    local function near(time, reach)
+        local out = {}
+        for _, cut in ipairs(rate.cuts) do
+            if abs(cut - time) <= reach then out[#out + 1] = cut end
+        end
+        table.sort(out, function(a, b) return abs(a - time) < abs(b - time) end)
+        return out
+    end
+    local stops = near(section.stop, NEAR_BOTH)
+    for _, start in ipairs(near(section.start, NEAR_BOTH)) do
+        for _, stop in ipairs(stops) do
+            if abs(stop - start - (section.stop - section.start)) <= 0.09 then return { start = start, stop = stop } end
+        end
+    end
+    return {
+        start = near(section.start, NEAR)[1] or section.start,
+        stop = near(section.stop, NEAR)[1] or section.stop,
+    }
 end
 
 -- Sums of the first values, or of their products with those of `b`.

@@ -269,8 +269,8 @@ function tests.an_episode_with_voices_on_the_song_confirms_it()
 end
 
 -- A Matroska file without content whose index has a keyframe every second. `sizes` are the
--- bytes between them.
-local function matroska(name, sizes)
+-- bytes between them. `moved` has other times for some of them.
+local function matroska(name, sizes, moved)
     local function number(value, count)
         local out = ""
         for _ = 1, count do out, value = string.char(value % 256) .. out, math.floor(value / 256) end
@@ -279,7 +279,7 @@ local function matroska(name, sizes)
     local function element(id, content) return id .. "\1" .. number(#content, 7) .. content end
     local cues, position = {}, 0
     for second = 0, #sizes do
-        cues[#cues + 1] = element("\187", element("\179", number(second * 1000, 4))
+        cues[#cues + 1] = element("\187", element("\179", number((moved and moved[second] or second) * 1000, 4))
             .. element("\183", element("\247", "\1") .. element("\241", number(position, 6))))
         position = position + (sizes[second + 1] or 0)
     end
@@ -311,6 +311,17 @@ function tests.the_same_scene_shows_in_the_index()
     equal(found.shift, 60)
     equal(index.same(first, matroska("c.mkv", sizes(5, 1000)), false, 720), nil)
     equal(index.same(first, cache.path("missing.mkv"), false, 720), nil)
+end
+
+function tests.sections_end_on_the_cuts_in_the_index()
+    local path = matroska("cuts.mkv", constant(100000, 300), { [40] = 40.3, [130] = 130.2, [200] = 200.4 })
+    local function snapped(start, stop)
+        local s = index.snap(path, { start = start, stop = stop })
+        return ("%.1f %.1f"):format(s.start, s.stop)
+    end
+    equal(snapped(39.5, 129.4), "40.3 130.2") -- both cuts, at the right distance
+    equal(snapped(40, 160.1), "40.3 160.1") -- the others are no cuts
+    equal(snapped(38.9, 200.2), "38.9 200.4")
 end
 
 function tests.credits_with_a_silent_part_match()

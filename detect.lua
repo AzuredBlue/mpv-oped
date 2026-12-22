@@ -888,6 +888,7 @@ function M.find(path, kind)
     if section == nil then return nil, how end
     if section then
         local track = tracks[path]
+        section = index.snap(path, section)
         if nothing_follows(track.tail, section.stop, track.duration) then section.stop = track.duration end
         if kind == "ed" and is_piece(section, track.duration) then section, how = false, "only a piece of the song" end
     end
