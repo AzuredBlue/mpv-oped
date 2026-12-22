@@ -1,0 +1,112 @@
+# mpv-oped
+
+An mpv script that finds the opening and ending of anime episodes by itself,
+marks them as chapters and shows a skip button, like a streaming service.
+
+It listens for the music that neighbouring episodes share. There is nothing to
+mark, no online database and no key to press: open an episode and the chapters
+`OP`, `Episode` and `ED` appear a moment later.
+
+## Install
+
+Copy the folder into mpv's `scripts` folder. mpv loads it on every start.
+
+    ./build.sh
+    cp -r dist/mpv-oped ~/.config/mpv/scripts/
+
+On Windows it goes into `%APPDATA%\mpv\scripts\`. `./build.sh windows` builds
+that folder on Linux (needs the `x86_64-pc-windows-gnu` Rust target and
+mingw-w64) and puts it in `dist/windows/`.
+
+It is tested with mpv 0.42 and needs nothing else: the helper decodes audio with
+the mpv that is running. In a player that only embeds mpv, it uses the mpv in
+`PATH` or `mpv_path`. Building needs Rust 1.88 or newer.
+
+## Use
+
+While an opening or ending plays, there is a button at the bottom right. Click it
+or press Enter to jump to the end of the section. The button hides after a few
+seconds and comes back when the mouse moves.
+
+An ending that runs to the end of the file skips to the next playlist item.
+
+Options go into `script-opts/mpv-oped.conf`:
+
+| Option | Default | |
+|---|---|---|
+| `skip_key` | `ENTER` | Key that skips, only taken during a section. Empty for none |
+| `auto_skip_op` | `no` | Skip openings without asking |
+| `auto_skip_ed` | `no` | Skip endings without asking |
+| `button` | `yes` | Show the button |
+| `button_time` | `6` | Seconds until the button hides |
+| `button_bottom` | `16.5` | Height of the button above the bottom edge, in percent of the window. Raise it if your controls cover the button |
+| `mpv_path` | | mpv to decode with, if the running one cannot be found |
+
+A key set in `input.conf` wins over `skip_key`. To bind the skip there instead:
+
+    s script-binding mpv_oped/skip
+
+The button was checked with the built-in controls, uosc and ModernZ, and with no
+controls at all.
+
+### Together with other scripts
+
+Scripts that skip chapters by name also see the chapters made here.
+`chapterskip.lua`, for example, skips everything that starts with "OP" by
+default, so the opening is gone before the button shows. Use one of the two:
+remove `opening` from the `skip` option of `chapterskip`, or remove that script
+and use `auto_skip_op`.
+
+## What it does with a file
+
+- **Named chapters**: if the file already marks its OP or ED, nothing is analysed.
+  The button uses those chapters.
+- **Other chapters** are kept. The new ones are added between them, or put on
+  them if they mark the same cut.
+- **Nothing to compare with**: films, single files and network streams are left
+  alone. Finding a song needs another episode of the same show in the same
+  folder, or one that was watched before.
+- **Not certain**: nothing is marked. A wrong skip is worse than a missing one.
+
+Known limits:
+
+- An ending that starts under the last scene is not marked, because skipping it
+  would skip the scene. The same goes for a song that only one episode has.
+- An opening that starts later than about 10 minutes in is not looked for.
+- If the usual ending song plays in full while the picture goes back to the
+  story, that part is skipped too. The sound does not show the difference.
+
+## How it works
+
+`main.lua` runs inside mpv. It starts the helper `oped`, a small Rust program,
+after the first frame is on screen, and never waits for it. It watches properties
+instead of polling, and between jobs no helper runs.
+
+The helper
+
+1. looks for a stored result for this file, which takes a few milliseconds;
+2. decodes the first six or the last four minutes of audio and turns it into a
+   Chromaprint fingerprint, 32 bits for every 0.12 seconds;
+3. compares it with the openings and endings already known for this show, while
+   still decoding, and stops at the first hit;
+4. otherwise compares it with the nearest episodes. A match of a standard length
+   (90 or 60 seconds) between two silent cuts is accepted at once. Anything else
+   needs a second episode that agrees;
+5. widens the search to twelve and eight minutes if nothing was found;
+6. places both ends on the silence around the cuts.
+
+When the current episode is done, it prepares the next one in the same way.
+
+Decoding runs with the lowest CPU and disk priority and reads one file at a time.
+Results live in `mpv-oped` in mpv's cache folder, never next to the videos. Each
+file is fingerprinted once; a changed file is noticed by its size and date. The
+known songs of a show stay, so new episodes work after the old ones are deleted.
+Deleting the folder resets everything.
+
+If something does not work, run `mpv --msg-level=mpv_oped=v FILE`.
+
+## Tests
+
+    cargo test
+    python3 tests/test_player.py     # drives a real mpv with generated episodes
+    python3 tests/evaluate.py -h     # compares results with named chapters

@@ -83,13 +83,17 @@ def judge(entry, kind, found):
 
 
 def run_show(entries, args):
-    cache = tempfile.mkdtemp(prefix="oped-eval-")
+    if args.keep:
+        cache = os.path.join(args.keep, os.path.dirname(entries[0]["path"]))
+        os.makedirs(cache, exist_ok=True)
+    else:
+        cache = tempfile.mkdtemp(prefix="oped-eval-")
     rows = []
-    for e in entries:
+    for i, e in enumerate(entries):
         path = os.path.join(args.audio, e["path"])
-        if args.no_templates:
+        if args.no_templates or i == 0:
             for f in os.listdir(cache):
-                if not f.endswith(".fp"):
+                if f.endswith((".op", ".ed", ".show")):
                     os.remove(os.path.join(cache, f))
         found = {}
         for kind in ("op", "ed"):
@@ -104,7 +108,8 @@ def run_show(entries, args):
             if verdict == "missed" and judge(e, kind, other.get("ed", other.get("op")))[0] == "found":
                 verdict = "none"
             rows.append((e, kind, r, verdict, ds, de))
-    shutil.rmtree(cache)
+    if not args.keep:
+        shutil.rmtree(cache)
     return rows
 
 
@@ -152,6 +157,7 @@ s.add_argument("--helper", default=os.path.join(HERE, "../target/release/oped"))
 s.add_argument("--only", default="", help="only paths containing this")
 s.add_argument("--jobs", type=int, default=6, help="shows at once; use 1 on a hard disk")
 s.add_argument("--no-templates", action="store_true", help="compare episodes every time")
+s.add_argument("--keep", metavar="DIR", help="keep fingerprints there, so that the next run reads no audio")
 s.add_argument("-v", "--verbose", action="store_true")
 a = p.parse_args()
 if a.command == "scan":
