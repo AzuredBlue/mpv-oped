@@ -3,8 +3,9 @@
 
     python3 tests/test_player.py [-k part-of-a-test-name]
 
-Needs ffmpeg and a display. mpv windows open and close while it runs. Nothing
-outside a temporary folder is read or written.
+Needs ffmpeg and a display. With KWin, the mpv windows are on a screen that nobody sees.
+Otherwise they open and close while it runs, and the mouse has to stay away from them.
+Nothing outside a temporary folder is read or written.
 """
 import glob, json, math, os, random, shutil, signal, socket, struct, subprocess, sys, tempfile, time, unittest
 from worker import ROOT, work
@@ -518,6 +519,22 @@ class PlayerTest(unittest.TestCase):
         broken.wait_time(1, 9)
         self.assertEqual(broken.chapters(), [])
 
+    def test_one_episode_whose_subtitles_show_that_nobody_talks(self):
+        folder = os.path.join(self.base, "single")
+        os.makedirs(folder, exist_ok=True)
+        lines = os.path.join(folder, "lines.srt")
+        with open(lines, "w") as f:
+            for i, second in enumerate(range(0, DURATION - 4, 4)):
+                if not (92 < second < 186 or 287 < second < 381):
+                    at = f"00:{second // 60:02}:{second % 60:02}"
+                    f.write(f"{i + 1}\n{at},000 --> {at},900\nHello\n\n")
+        single = os.path.join(folder, "Other Show - 04.mkv")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", self.files[4], "-i", lines, "-map", "0", "-map", "1",
+                        "-c", "copy", "-c:s", "ass", single], check=True)
+        got = self.play(single).wait_chapters("OP", "Episode", "ED", "Episode")
+        self.assertAlmostEqual(got["OP0"], 95.7, delta=0.5)
+        self.assertAlmostEqual(got["ED2"], 290.5, delta=0.5)
+
     def test_nothing_is_left_running(self):
         player = self.play(self.files[4])
         player.wait_chapters("OP", "Episode", "ED", "Episode")
@@ -545,7 +562,30 @@ class PlayerTest(unittest.TestCase):
         return found
 
 
+def hide_windows():
+    """Starts a KWin without a monitor for the windows. It has a bus and settings of its own."""
+    folder = tempfile.mkdtemp(prefix="oped-screen-")
+    name = os.path.basename(folder)
+    # It ends when the program that it starts does, and that one waits for the end of the tests.
+    screen = subprocess.Popen(
+        ["sh", "-c", '"$@"; rm -r "$0"', folder,
+         "dbus-run-session", "--", "kwin_wayland", "--virtual", "--width", "1920", "--height", "1080",
+         "--no-lockscreen", "--no-global-shortcuts", "--socket", name,
+         "--exit-with-session", f"tail --pid={os.getpid()} -f /dev/null"],
+        env=dict(os.environ, XDG_CONFIG_HOME=folder, XDG_CACHE_HOME=folder, XDG_DATA_HOME=folder),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.time() + 10
+    while not os.path.exists(os.path.join(os.environ["XDG_RUNTIME_DIR"], name)):
+        if time.time() > end or screen.poll() is not None:
+            sys.exit("cannot start a hidden screen")
+        time.sleep(0.05)
+    os.environ["WAYLAND_DISPLAY"] = name
+    os.environ.pop("DISPLAY", None)
+
+
 if __name__ == "__main__":
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is needed to generate the episodes")
+    if all(map(shutil.which, ("kwin_wayland", "dbus-run-session"))):
+        hide_windows()
     unittest.main(verbosity=2)

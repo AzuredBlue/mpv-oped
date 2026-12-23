@@ -76,16 +76,20 @@ without a click.
   it goes to the next episode. If there is a scene in between, it goes to the scene.
 - **Other chapters** are kept. The new ones are added between them, or put on
   them if they mark the same cut. Only a `Credits` inside the ending is removed.
-- **Nothing to compare with**: films, single files and network streams are left
-  alone. Finding a song needs another episode of the same show in the same
-  folder, or one that was watched before.
+- **A single episode**, with no other one of the same show in the folder or watched before:
+  only sound of 90 seconds between two silences is marked, and only if the subtitles in the
+  file show that nobody talks there.
+- **Films and network streams** are left alone.
 - **Not certain**: nothing is marked. A wrong skip is worse than a missing one.
 
 Known limits:
 
 - An ending with people talking over it is not marked, because skipping it would skip
   the scene. If only its first part has that, the section starts where the talking
-  ends. A song that only one episode has is not marked either.
+  ends.
+- A song that only one episode has is only marked if the picture is the same as in another
+  one, or like in a single episode. A scene without words right after such a song can be
+  taken for a part of it if there is no silence between them.
 - An opening that starts later than about 10 minutes in is not looked for.
 - If the usual ending song plays in full while the picture goes back to the
   story, that part is only left out if someone talks or the song is turned down for it.
@@ -120,7 +124,11 @@ The second mpv runs `worker.lua`, which
    seconds of video around each end (`frames.lua`). If the section has a standard
    length, a cut at one end places both;
 7. compares how loud the song is in both. A voice on top of it shows as a difference,
-   and an ending is only marked where there is none.
+   and an ending is only marked where there is none;
+8. if that does not settle it, looks for two silences 90 seconds apart. They count if the
+   music of one other episode or the same picture agrees with them, or if the subtitles
+   show that nobody talks there (`subtitles.lua`). The index of a Matroska file lists the
+   subtitles too (`matroska.lua`), so only a few lines are read.
 
 When the current episode is done, it prepares the next one in the same way.
 

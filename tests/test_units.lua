@@ -9,6 +9,7 @@ local bit = bit or bit32 or require "bit"
 
 local cache, detect, fingerprint = require "cache", require "detect", require "fingerprint"
 local index, match, show, window = require "index", require "match", require "show", require "window"
+local subtitles = require "subtitles"
 
 local temporary = os.tmpname()
 os.remove(temporary)
@@ -148,6 +149,14 @@ function tests.a_song_that_starts_under_the_scene_is_counted_back_from_its_end()
     near(detect.place("ed", { start = 1310.3, stop = 1405.6 }, 1500, cuts(1405.6)).start, 1315.6, 0.3)
 end
 
+function tests.a_logo_after_the_ending_is_not_part_of_it()
+    -- The song starts under the last scene, and the logo has a gap behind it as well.
+    local run = { start = 1343.4, stop = 1442.1 }
+    local s = detect.place("ed", run, 1548, cuts(1435.5, 1441.2), function() return 1342.7, nil end)
+    near(s.start, 1345.5, 0.3)
+    near(s.stop, 1435.5, 0.3)
+end
+
 function tests.a_start_without_a_gap_is_where_the_episodes_become_the_same()
     local s = detect.place("op", { start = 97.2, stop = 193 }, 1420, cuts(193), function() return 100.1, nil end)
     near(s.start, 100.1, 0.01)
@@ -268,9 +277,72 @@ function tests.an_episode_with_voices_on_the_song_confirms_it()
     equal(detect.find(season("Covered", { { { 200, 300 } }, {}, {} }), "ed"), false)
 end
 
+-- Stores two episodes with 90 s of music and returns the first. In front of it they have
+-- `alike` values that are only a bit like each other, and there is a gap at its end.
+-- `change(n, w, first)` can change an episode, whose music starts after `first` values.
+local LONG = 727
+local function two_episodes(name, alike, change)
+    local first
+    for n = 1, 2 do
+        local before = noise(70, alike)
+        for i, v in ipairs(before) do before[i] = n == 1 and v or bit.bxor(v, 0x55555) end -- 10 of 32 bits
+        local start = 2500 + STORY
+        local w = {
+            start = 500, to_end = true,
+            items = joined(noise(80 + n, start - alike), before, noise(6, LONG), noise(90 + n, STORY)),
+            loud = joined(levels(80 + n, start), levels(60 + n, 9), levels(6, LONG), levels(90 + n, STORY)),
+        }
+        for i = 1, start * window.LOUD_PER_ITEM do w.loud[i] = w.loud[i] - 10 * n end
+        for i = -10, 10 do w.loud[(start + LONG) * window.LOUD_PER_ITEM + 9 + i] = 5 end
+        if change then change(n, w, start) end
+        local path = cache.path(("%s - %02d.mkv"):format(name, n))
+        local file = io.open(path, "w")
+        file:write(n)
+        file:close()
+        cache.save_track(cache.key(path, "ja"), { duration = window.stop(w), tail = w })
+        first = first or path
+    end
+    return first, 500 + ((2500 + STORY) * window.LOUD_PER_ITEM + 9) * window.LOUD_STEP
+end
+
+function tests.an_ending_is_counted_back_from_its_end_if_the_story_seems_to_belong_to_it()
+    detect.setup(nil, "ja")
+    local path, start = two_episodes("Early", 72)
+    local found = detect.find(path, "ed")
+    near(found.start, start, 0.5)
+    near(found.stop, start + 90, 0.5)
+end
+
+function tests.voices_in_the_other_episode_do_not_cut_an_ending_between_two_silences()
+    detect.setup(nil, "ja")
+    local PER = window.LOUD_PER_ITEM
+    local path, start = two_episodes("Between", 0, function(n, w, first)
+        for i = -10, 10 do w.loud[first * PER + 9 + i] = n == 1 and 5 or 60 end
+        -- Someone talks at the end of the second one, up to the next scene.
+        for i = (first + LONG - 30) * PER, (first + LONG + 5) * PER do
+            if n == 2 then w.loud[i] = 75 end
+        end
+    end)
+    local found = detect.find(path, "ed")
+    near(found.start, start, 0.5)
+    near(found.stop, start + 90, 0.5)
+end
+
+function tests.one_uncertain_match_of_an_unusual_length_is_not_enough()
+    detect.setup(nil, "ja")
+    -- The other episode has another song after 70 s, and no gap says where this one ends.
+    local path = two_episodes("Unusual", 0, function(n, w, first)
+        local other = noise(100 + n, LONG)
+        for i = LONG - 160, LONG do w.items[first + i] = other[i] end
+        for i = -10, 10 do w.loud[(first + LONG) * window.LOUD_PER_ITEM + 9 + i] = 60 end
+    end)
+    equal(detect.find(path, "ed"), false)
+end
+
 -- A Matroska file without content whose index has a keyframe every second. `sizes` are the
--- bytes between them. `moved` has other times for some of them.
-local function matroska(name, sizes, moved)
+-- bytes between them. `moved` has other times for some of them. `lines` are subtitles:
+-- { start, length, style, text }, and `codec` is what they are stored as.
+local function matroska(name, sizes, moved, lines, codec)
     local function number(value, count)
         local out = ""
         for _ = 1, count do out, value = string.char(value % 256) .. out, math.floor(value / 256) end
@@ -278,12 +350,22 @@ local function matroska(name, sizes, moved)
     end
     local function element(id, content) return id .. "\1" .. number(#content, 7) .. content end
     local cues, position = {}, 0
+    -- One cluster with all the lines, at the very start.
+    local cluster = ""
+    for _, line in ipairs(lines or {}) do
+        cues[#cues + 1] = element("\187", element("\179", number(line[1] * 1000, 4)) .. element("\183",
+            element("\247", "\2") .. element("\241", number(0, 6)) .. element("\240", number(#cluster, 4))
+            .. element("\178", number(line[2] * 1000, 4))))
+        cluster = cluster .. element("\160", element("\161", "\130\0\0\0" .. ("0,0,%s,,0,0,0,,%s"):format(line[3], line[4])))
+    end
+    cluster = element("\31\67\182\117", cluster)
     for second = 0, #sizes do
         cues[#cues + 1] = element("\187", element("\179", number((moved and moved[second] or second) * 1000, 4))
             .. element("\183", element("\247", "\1") .. element("\241", number(position, 6))))
         position = position + (sizes[second + 1] or 0)
     end
-    local tracks = element("\22\84\174\107", element("\174", element("\215", "\1") .. element("\131", "\1")))
+    local tracks = element("\22\84\174\107", element("\174", element("\215", "\1") .. element("\131", "\1"))
+        .. element("\174", element("\215", "\2") .. element("\131", "\17") .. element("\134", codec or "S_TEXT/ASS")))
     local function seek_head(place)
         return element("\17\77\155\116", element("\77\187",
             element("\83\171", "\28\83\187\107") .. element("\83\172", number(place, 4))))
@@ -291,7 +373,7 @@ local function matroska(name, sizes, moved)
     local path = cache.path(name)
     local file = io.open(path, "wb")
     file:write(element("\26\69\223\163", ""), "\24\83\128\103\1\255\255\255\255\255\255\255",
-        seek_head(#seek_head(0) + #tracks), tracks, element("\28\83\187\107", table.concat(cues)))
+        cluster, seek_head(#cluster + #seek_head(0) + #tracks), tracks, element("\28\83\187\107", table.concat(cues)))
     file:close()
     return path
 end
@@ -360,6 +442,109 @@ function tests.sections_end_on_cuts()
     -- One cut is enough for a standard length, and the file can begin with an opening.
     equal(snapped(20.4, 110.3, 110.0), "20.0 110.0")
     equal(snapped(0.6, 90.5, 0.6, 90), "0.0 90.0")
+end
+
+-- Lines of dialogue all the time except from `from` to `to`, where someone sings.
+local function dialogue(from, to)
+    local lines = {}
+    for time = 0, 996, 4 do
+        local sung = time >= from and time < to
+        lines[#lines + 1] = { time, 3, sung and "ED - Romaji" or "Default", sung and "La la" or "Hello" }
+    end
+    return lines
+end
+
+function tests.subtitles_tell_whether_people_talk()
+    local sizes = constant(100000, 1000)
+    local said = subtitles.open(matroska("said.mkv", sizes, nil, dialogue(200, 300)))
+    equal(subtitles.talk(said, 205, 295), false)
+    equal(subtitles.talk(said, 100, 190), true)
+    -- Without styles, lyrics look like dialogue.
+    said = subtitles.open(matroska("plain.mkv", sizes, nil, dialogue(200, 300), "S_TEXT/UTF8"))
+    equal(subtitles.talk(said, 205, 295), true)
+    equal(subtitles.open(matroska("none.mkv", sizes)), nil)
+    equal(subtitles.open(cache.path("missing.mkv")), nil)
+end
+
+-- An episode with 90 s of music that no other one has, from 859 s on, and silences at
+-- `gaps`, by default around that. `sizes` and `lines` are for matroska().
+local function own_song(name, sizes, lines, gaps)
+    local path = matroska(name, sizes, nil, lines)
+    local seed = #name + name:byte(-5)
+    local count = 2500 + STORY + LONG + STORY
+    local w = {
+        start = 500, to_end = true, items = noise(200 + seed, count),
+        loud = joined(levels(200 + seed, count), levels(60 + seed, 9)),
+    }
+    for _, gap in ipairs(gaps or { 859, 949 }) do
+        local at = math.floor((gap - w.start) / window.LOUD_STEP)
+        for i = -10, 10 do w.loud[at + i] = 5 end
+    end
+    cache.save_track(cache.key(path, "ja"), { duration = window.stop(w), tail = w })
+    return path
+end
+
+-- Bytes per second of pictures that no other seed has.
+local function story(seed, count)
+    local out = noise(seed, count)
+    for i, v in ipairs(out) do out[i] = 200000 + v % 2000000 end
+    return out
+end
+
+-- The same for an episode that has a scene of 90 s at 859 s, the same for all.
+local function with_scene(seed)
+    return joined(story(seed, 859), story(6, 90), story(seed + 1, 50))
+end
+
+function tests.the_same_picture_is_enough_if_every_episode_has_its_own_song()
+    detect.setup(nil, "ja")
+    local path = own_song("Songs - 01.mkv", with_scene(1))
+    own_song("Songs - 02.mkv", with_scene(3))
+    local found = detect.find(path, "ed")
+    near(found.start, 859, 0.5)
+    near(found.stop, 949, 0.5)
+    -- Not without silences that say where it starts and stops, nor if people talk.
+    path = own_song("Open - 01.mkv", with_scene(1), nil, {})
+    own_song("Open - 02.mkv", with_scene(3))
+    equal(detect.find(path, "ed"), false)
+    path = own_song("Talk - 01.mkv", with_scene(1), dialogue(0, 0))
+    own_song("Talk - 02.mkv", with_scene(3))
+    equal(detect.find(path, "ed"), false)
+end
+
+function tests.one_episode_is_enough_if_its_subtitles_show_that_nobody_talks()
+    detect.setup(nil, "ja")
+    local sizes = constant(100000, 1000)
+    local found = detect.find(own_song("Single - 01.mkv", sizes, dialogue(859, 949)), "ed")
+    near(found.start, 859, 0.5)
+    near(found.stop, 949, 0.5)
+    equal(detect.find(own_song("Unknown - 01.mkv", sizes), "ed"), false)
+    equal(detect.find(own_song("Talking - 01.mkv", sizes, dialogue(0, 0)), "ed"), false)
+    -- Two places that could be it.
+    equal(detect.find(own_song("Two - 01.mkv", sizes, dialogue(700, 949), { 740, 830, 859, 949 }), "ed"), false)
+    -- What is between them has to be sound.
+    local silent = {}
+    for time = 859, 949, 0.2 do silent[#silent + 1] = time end
+    equal(detect.find(own_song("Silent - 01.mkv", sizes, dialogue(859, 949), silent), "ed"), false)
+end
+
+function tests.silences_do_not_make_an_ending_longer_than_the_sound_says()
+    detect.setup(nil, "ja")
+    -- The song stops after 66 s and a scene without words follows, up to a silence 90 s after
+    -- its start. The other episode has the song too, with something else after it.
+    local first
+    for n = 1, 2 do
+        local path = own_song(("Shorter - %02d.mkv"):format(n), story(n, 1000), dialogue(859, 949))
+        local w = cache.track(cache.key(path, "ja")).tail
+        local from = math.floor((859 - w.start) / window.ITEM)
+        local song = noise(6, math.floor(66 / window.ITEM))
+        local loud = levels(6, #song)
+        for i, v in ipairs(song) do w.items[from + i] = v end
+        for i = 11, #loud do w.loud[from * window.LOUD_PER_ITEM + 9 + i] = loud[i] end
+        cache.save_track(cache.key(path, "ja"), { duration = window.stop(w), tail = w })
+        first = first or path
+    end
+    equal(detect.find(first, "ed"), false)
 end
 
 function tests.credits_with_a_silent_part_match()

@@ -10,6 +10,7 @@ local frames = require "frames"
 local index = require "index"
 local match = require "match"
 local show = require "show"
+local subtitles = require "subtitles"
 local window = require "window"
 local ITEM, CENTER = window.ITEM, window.CENTER
 local LOUD_STEP, LOUD_PER_ITEM = window.LOUD_STEP, window.LOUD_PER_ITEM
@@ -87,6 +88,14 @@ local HINTS, NEARLY, LISTEN, CLEARLY = 14, 6, 2, 0.05
 -- length of one, give or take PARTS_OFF seconds.
 local INSIDE, PARTS_OFF = 8, 10
 local BETWEEN = 60 -- loudness of the rest, in dB
+-- Seconds by which the audio that two episodes share can begin before a section.
+local LATE = 10
+-- Seconds around a guess in which the silence at the start of a section is looked for, and
+-- by how much that can correct a section that the audio of one other episode gives.
+local GUESS, CORRECT = 6, 5
+-- Loudness of the silence before and after a song, in dB, seconds of it that a song can have
+-- itself, and by how much the length between the two can be off.
+local SILENT, PAUSES, OFF = 15, 0.3, 0.1
 -- Seconds of audio between two looks for known songs and for other matches.
 local ASK_SONGS, ASK_EPISODES = 4, 12
 
@@ -173,12 +182,50 @@ function M.place(kind, run, duration, loudness, edges)
     end
     if not start and stop then
         -- A song that starts under the last scene has no gap in front of it. The
-        -- section starts later then, a standard length before its end.
-        local counted = stop - STANDARD[1]
-        local audible = first or run.start
-        if counted >= audible and counted < audible + 10 then start = counted end
+        -- section starts later then, a standard length before its end. That is the first
+        -- of the gaps, because a logo can follow in both episodes.
+        local counted = (first or run.start) + STANDARD[1]
+        local ending = gap(counted, min(run.stop + 1, counted + LATE))
+        if ending then start, stop = ending - STANDARD[1], ending end
     end
     return { start = max(start or first or run.start - 0.5, 0), stop = stop or run.stop }, false
+end
+
+-- Sections of the usual length between two silences of one episode, with sound in between.
+local function between_silences(w, kind, duration)
+    local loud, silent, out = w.loud, { [0] = 0 }, {}
+    for i, level in ipairs(loud) do silent[i] = silent[i - 1] + (level <= SILENT and 1 or 0) end
+    local edge, usual = floor(1 / LOUD_STEP), STANDARD[1]
+    -- Whether there is silence `usual` seconds after a value, and sound up to there.
+    local function closes(i)
+        for at = i + floor((usual - OFF) / LOUD_STEP), min(i + ceil((usual + OFF) / LOUD_STEP), #loud) do
+            if loud[at] <= SILENT and (silent[at - edge] - silent[i + edge]) * LOUD_STEP <= PAUSES then return true end
+        end
+        return false
+    end
+    for i = 1, #loud do
+        if loud[i] <= SILENT and closes(i) then
+            local start = w.start + (i - 1) * LOUD_STEP
+            local section = { start = start, stop = start + usual }
+            if in_place(section, kind, duration) then
+                -- The silence belongs to what is before it, so its last value counts.
+                local same = #out > 0 and start - out[#out].start < 1.5
+                out[same and #out or #out + 1] = section
+            end
+        end
+    end
+    return out
+end
+
+-- The one of them that starts nearest to one of the times, if it is as near as GUESS.
+local function nearest(sections, times)
+    local best, least = nil, GUESS
+    for _, section in ipairs(sections) do
+        for _, time in ipairs(times) do
+            if abs(section.start - time) < least then best, least = section, abs(section.start - time) end
+        end
+    end
+    return best
 end
 
 -- Runs -----------------------------------------------------------------------
@@ -343,6 +390,12 @@ local function shared(a, b, kind, duration)
             local whole = section
             if kind == "ed" then
                 section = alone(whole, a, b, shift)
+                -- If the story in front of it was left out, some of it can still be there.
+                if section and section.start > whole.start and section.stop == whole.stop then
+                    local over = length(section) - STANDARD[1]
+                    local after = max(window.loudness(a, section.stop), window.loudness(b, section.stop + shift))
+                    if over > 0 and over < LATE and after <= QUIET then section.start = section.start + over end
+                end
             elseif obscured(run, a.items, b.items) > OBSCURED then
                 section = nil
             end
@@ -744,6 +797,70 @@ local function search_scenes(path, kind, siblings, songs)
     return nil, unlike == min(HINTS, #siblings)
 end
 
+-- When the sound does not settle it --------------------------------------------
+
+-- A section that only one other episode has and whose ends are not certain. It counts if this
+-- episode has silences around it, if it has the usual length, or if the picture is the same
+-- there as well. All of 26 such sections were endings, but some lacked a few seconds.
+local function second_sign(candidate, kind, exact, look_alike)
+    local section = candidate.section
+    local whole = nearest(exact, { section.start, section.stop - STANDARD[1] })
+    if whole and abs(whole.start - section.start) < CORRECT and abs(whole.stop - section.stop) < CORRECT then
+        return whole, "silences around it"
+    end
+    if abs(length(section) - STANDARD[1]) < 1 then return section, "the usual length" end
+    local scene = look_alike(candidate.votes[1].path)
+    if scene and scene.fit > 0 and overlap(scene, section) > length(section) / 2 then
+        return section, "the same picture"
+    end
+end
+
+-- What else shows an opening or ending, if comparing the sound does not. `candidates` are
+-- sections that another episode shares, and `covered` those with voices.
+local function without_the_sound(path, kind, siblings, candidates, covered)
+    local track, rules = tracks[path], KINDS[kind]
+    local w = track[rules.part]
+    local exact = between_silences(w, kind, track.duration)
+    local function look_alike(other)
+        return index.same(path, other, rules.part == "tail", rules.windows[#rules.windows])
+    end
+    for _, c in ipairs(candidates) do
+        if #c.votes == 1 then
+            local section, sign = second_sign(c, kind, exact, look_alike)
+            if section then return section, "one episode and " .. sign end
+        end
+    end
+    if #exact == 0 then return nil end
+
+    local said = subtitles.open(path)
+    local function has_one_of(list, section)
+        for _, c in ipairs(list) do
+            if overlap(c.section, section) > length(c.section) / 2 then return true end
+        end
+        return false
+    end
+    -- Some shows have the same pictures with another song in every episode. No scene of a
+    -- story is that much alike: 3035 of them were openings and endings, and none was not.
+    local best
+    for i = 1, min(HINTS, #siblings) do
+        local scene = look_alike(siblings[i].path)
+        if scene and scene.fit > max(CLEARLY, best and best.fit or 0) then best = scene end
+    end
+    if best then
+        local section = nearest(exact, { best.box, best.start, best.stop - STANDARD[1] })
+        if section and not has_one_of(candidates, section) and not has_one_of(covered, section)
+            and not (said and subtitles.talk(said, section.start, section.stop)) then
+            return section, "the picture"
+        end
+    end
+    -- Scenes with credits on top can be between two silences as well, but people talk there.
+    -- If the sound says that it starts or stops somewhere else, that counts more.
+    if #exact == 1 and said and not has_one_of(candidates, exact[1])
+        and subtitles.talk(said, exact[1].start, exact[1].stop) == false then
+        return exact[1], "silences"
+    end
+end
+
 -- Returns the section and what settled it. Updates the list of songs.
 local function search(path, kind, siblings, songs)
     local section, how = search_scenes(path, kind, siblings, songs)
@@ -867,7 +984,21 @@ local function search(path, kind, siblings, songs)
         hit = song and M.match_song(mine, song, kind, duration)
         if hit then return hit, "template" end
     end
+    section, how = without_the_sound(path, kind, siblings, candidates, covered)
+    if section then return section, how end
     return false, "no match"
+end
+
+-- The same for an episode without anything to compare it with.
+local function search_alone(path, kind)
+    if not subtitles.open(path) then return false, "nothing to compare with" end
+    local w, problem = read(path, kind, KINDS[kind].windows[NORMAL], function(_, duration)
+        return duration >= M.LONGEST_EPISODE
+    end, ASK_SONGS)
+    if not w then return nil, problem end
+    if not is_episode(tracks[path]) then return false, "not an episode" end
+    local section, how = without_the_sound(path, kind, {}, {}, {})
+    return section or false, how or "nothing to compare with"
 end
 
 -- Whether the song of an opening is known.
@@ -921,10 +1052,12 @@ function M.find(path, kind)
     M.trace("%s: show '%s' episode %g, %d other episodes, %d known songs%s", kind, episode.show, episode.number,
         #siblings, #songs, section ~= nil and ", result already cached" or "")
     if section ~= nil then return section, "cache", 0 end
-    if #siblings == 0 and #songs == 0 then return false, "nothing to compare with", 0 end
-
     local how
-    section, how = search(path, kind, siblings, songs)
+    if #siblings > 0 or #songs > 0 then
+        section, how = search(path, kind, siblings, songs)
+    else
+        section, how = search_alone(path, kind)
+    end
     if section == nil then return nil, how end
     if section then
         local track = tracks[path]
