@@ -5,7 +5,8 @@
 -- every episode. The index is a few kilobytes, the audio of a song is spread over a
 -- hundred megabytes of video. It is only a hint: the audio still has to agree.
 --
--- Most encoders also put a keyframe on every cut, so the index has the exact times.
+-- Most encoders also put a keyframe on every cut, so the index has the exact times. In the
+-- same scene the cuts are the same number of frames apart, which happens nowhere else.
 
 local matroska = require "matroska"
 local abs, ceil, floor, log = math.abs, math.ceil, math.floor, math.log
@@ -26,12 +27,21 @@ local USUAL, FIT = 90, -0.04
 -- Silent credits at the end of a file take this much less than its usual seconds, and
 -- are the same in every episode.
 local EMPTY = 0.8
+-- And a scene does not take less than this, compared to the median in the same way.
+local SCENE = -0.1
 -- Seconds that a cut can be away from a time found in the audio, if there is one at both
 -- ends of a section with its length between them, and for each end alone. OFF is how much
 -- the length can be off.
 local NEAR_BOTH, NEAR, OFF = 1.2, 0.6, 0.12
 -- Cuts per minute in an index that has them. Others have less than 1, and these 10.
 local FEWEST = 3
+-- So many cuts at the same distance, to the millisecond, are the same pictures. Of 7000 pairs of
+-- episodes, scenes of the story had up to 8, and the few with more were flashbacks. Others
+-- belong to them if they are less than GAP seconds away.
+local AGREE, GAP = 9, 15
+-- How much the cuts at both ends of a scene can be off its usual length, and the length of
+-- short openings.
+local EXACT, SHORT = 0.04, 60.05
 
 -- Times and positions in the index, for the video.
 local function read(file)
@@ -39,12 +49,12 @@ local function read(file)
     for _, track in ipairs(info and info.tracks or {}) do
         if track.type == matroska.VIDEO then
             local times, positions = {}, {}
-            matroska.entries(info, track.number, function(time, cluster)
-                if #times == 0 or time > times[#times] + 0.05 then
-                    times[#times + 1], positions[#positions + 1] = time, cluster
+            for _, entry in ipairs(matroska.entries(info, track.number)) do
+                if #times == 0 or entry.time > times[#times] + 0.05 then
+                    times[#times + 1], positions[#positions + 1] = entry.time, entry.cluster
                 end
-            end)
-            return times, positions
+            end
+            return times, positions, info.duration
         end
     end
 end
@@ -78,7 +88,7 @@ local function rate_of(path)
     rates[path] = false
     local file = io.open(path, "rb")
     if not file then return false end
-    local ok, times, positions = pcall(read, file)
+    local ok, times, positions, duration = pcall(read, file)
     file:close()
     if not ok or not times or #times < 20 then return false end
     local at, i = {}, 1 -- positions every half second
@@ -96,9 +106,9 @@ local function rate_of(path)
     local sorted = {}
     for k, v in ipairs(out) do sorted[k] = v end
     table.sort(sorted)
-    out.used = #out
-    while out.used > 0 and out[out.used] < sorted[ceil(#out / 2)] - EMPTY do out.used = out.used - 1 end
-    out.cuts = cuts_of(times)
+    out.used, out.median = #out, sorted[ceil(#out / 2)]
+    while out.used > 0 and out[out.used] < out.median - EMPTY do out.used = out.used - 1 end
+    out.cuts, out.duration = cuts_of(times), duration
     rates[path] = out
     return out
 end
@@ -107,6 +117,140 @@ end
 function M.cuts(path)
     local rate = rate_of(path)
     return rate and #rate.cuts > FEWEST * #rate / 60 and rate.cuts or nil
+end
+
+-- Length of a file, or nil.
+function M.duration(path)
+    local rate = rate_of(path)
+    return rate and rate.duration
+end
+
+-- Whether the `seconds` after a time take as many bytes as a scene. Silent credits take less.
+function M.goes_on(path, time, seconds)
+    local rate = rate_of(path)
+    local first, sum = floor(time) + 3, 0 -- the picture before it counts for two seconds more
+    if not rate or first + seconds > #rate then return false end
+    for i = first + 1, first + seconds do sum = sum + rate[i] - rate.median end
+    return sum / seconds > SCENE
+end
+
+-- Whether a file has a cut at a time, give or take `reach` seconds.
+local function cut_at(cuts, time, reach)
+    for _, cut in ipairs(cuts) do
+        if abs(cut - time) <= reach then return true end
+    end
+    return false
+end
+
+-- How many cuts the two files have at the ends of a scene of the usual length.
+local function ends_at(path, other, shift, start)
+    local out = 0
+    for _, time in ipairs { start, start + USUAL } do
+        if cut_at(M.cuts(path) or {}, time, EXACT) then out = out + 1 end
+        if cut_at(M.cuts(other) or {}, time + shift, EXACT) then out = out + 1 end
+    end
+    return out
+end
+
+-- Where such a scene starts between two times: at the place with most cuts at its ends, or if
+-- there are several, at the one next to `time`. Then how many cuts there are, up to 4.
+function M.start_between(path, other, shift, from, to, time)
+    local best, most = time, 0
+    local function try(start)
+        if start < from or start > to then return end
+        local number = ends_at(path, other, shift, start)
+        if number > most or number == most and abs(start - time) < abs(best - time) then best, most = start, number end
+    end
+    if from <= 0 then try(0) end
+    for _, cut in ipairs(M.cuts(path) or {}) do
+        try(cut)
+        try(cut - USUAL)
+    end
+    for _, cut in ipairs(M.cuts(other) or {}) do
+        try(cut - shift)
+        try(cut - shift - USUAL)
+    end
+    return max(best, 0), most
+end
+
+-- The scene of the usual length with the most cuts that `other` has as well, all by the same
+-- number of seconds later. Only looks at the first or last `reach` seconds. False if there is
+-- none, or nil if the files do not tell:
+-- { first =, last = the first and the last of the cuts, count =, shift =,
+--   from =, to = the same with the ones around that belong to it,
+--   start = where the scene starts if the cuts tell exactly, or
+--   maybe = where it does if there is silence,
+--   short = where a short opening starts if there is silence }
+function M.shared(path, other, at_end, reach)
+    local function part(path)
+        local cuts, rate, out = M.cuts(path), rate_of(path), {}
+        if not cuts then return nil end
+        for _, time in ipairs(cuts) do
+            if at_end and time >= #rate - reach or not at_end and time <= reach then
+                out[#out + 1] = floor(time * 1000 + 0.5)
+            end
+        end
+        return out
+    end
+    local a, b = part(path), part(other)
+    if not a or not b then return nil end
+    local count = {}
+    for _, x in ipairs(a) do
+        for _, y in ipairs(b) do count[y - x] = (count[y - x] or 0) + 1 end
+    end
+    local most, shift = 0, nil
+    for at, number in pairs(count) do
+        -- Times are rounded, so the same distance can be one off.
+        number = number + (count[at - 1] or 0) + (count[at + 1] or 0)
+        if number > most or number == most and at < shift then most, shift = number, at end
+    end
+    if most < AGREE then return false end
+    local there, both = {}, {}
+    for _, y in ipairs(b) do there[y] = true end
+    for _, x in ipairs(a) do
+        local y = x + shift
+        if there[y - 1] or there[y] or there[y + 1] then both[#both + 1] = x / 1000 end
+    end
+    shift = shift / 1000
+    -- Single cuts elsewhere agree by chance. What follows can be the same as well, so cuts at both
+    -- ends of the usual length count more than another one.
+    local from, to, best = 1, 0, 0
+    for i = 1, #both do
+        local last = i
+        while both[last + 1] and both[last + 1] <= both[i] + USUAL + EXACT do last = last + 1 end
+        local worth = last - i + 1
+        if worth >= AGREE then
+            if both[last] - both[i] >= USUAL - EXACT then worth = worth + 1.5 end
+            if worth > best then from, to, best = i, last, worth end
+        end
+    end
+    if best == 0 then return false end
+    local scene = { first = both[from], last = both[to], count = to - from + 1, shift = shift }
+    while from > 1 and both[from] - both[from - 1] < GAP do from = from - 1 end
+    while to < #both and both[to + 1] - both[to] < GAP do to = to + 1 end
+    scene.from, scene.to = both[from], both[to]
+    if abs(scene.last - scene.first - USUAL) <= EXACT then
+        scene.start = scene.first
+    else
+        -- The cut at one end can be missing, or be a frame earlier in one of them.
+        local function files(time)
+            return (cut_at(M.cuts(path), time, EXACT) and 1 or 0) + (cut_at(M.cuts(other), time + shift, EXACT) and 1 or 0)
+        end
+        local after, before = files(scene.first + USUAL), files(scene.last - USUAL)
+        if after ~= before then
+            local start = after > before and scene.first or scene.last - USUAL
+            scene[max(after, before) == 2 and "start" or "maybe"] = start
+        else
+            -- A card next to it can be the same too, while some cuts inside of it are not.
+            local start, number = M.start_between(path, other, shift, scene.last - USUAL - GAP, scene.first + GAP, scene.first)
+            if number == 4 then scene.maybe = start end
+        end
+        if scene.last - scene.first < LENGTH then
+            local after, before = files(scene.first + SHORT), files(scene.last - SHORT)
+            if max(after, before) > 0 then scene.short = after >= before and scene.first or scene.last - SHORT end
+        end
+    end
+    return scene
 end
 
 -- Moves the ends of a section to the cuts next to them. With one of `lengths`, both ends

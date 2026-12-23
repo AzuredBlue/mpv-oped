@@ -1,8 +1,9 @@
 -- Finds the opening or the ending of one episode.
 --
--- Order of work, cheapest first: the result cache, the known songs of the show,
--- then comparing with other episodes. Reading the files takes nearly all of the time,
--- so audio is read in steps and only until the answer is certain.
+-- Order of work, cheapest first: the result cache, the pictures that other episodes have as
+-- well, the known songs of the show, then comparing the sound with other episodes. Reading the
+-- files takes nearly all of the time, so audio is read in steps and only until the answer is
+-- certain.
 
 local cache = require "cache"
 local decode = require "decode"
@@ -84,6 +85,12 @@ local PIECE, FAR = 75, 60
 -- best of the first NEARLY is taken, or at once one that fits by CLEARLY or more.
 local AROUND, REST = 10, 30
 local HINTS, NEARLY, LISTEN, CLEARLY = 14, 6, 2, 0.05
+-- Seconds that are listened to around the places where a section can start, how many of those
+-- are too many, and how far outside of a silence its cut can be.
+local MARGIN, CARD, WIDEST, BESIDE = 1, 6, 40, 0.5
+-- Seconds that the section can be off between the pictures and the sound, and of sound that
+-- separate two silences.
+local AGREED, PAUSE = 0.7, 0.1
 -- Of an opening, only this much on the inside of its ends is read, if the scene has the
 -- length of one, give or take PARTS_OFF seconds.
 local INSIDE, PARTS_OFF = 8, 10
@@ -508,6 +515,17 @@ local function read_head(path, track, want, enough, every)
     return track.head, problem, true
 end
 
+-- Adds what is missing before a window, back to `from`, by a whole number of values.
+local function widen(path, track, w, from)
+    local count = min(ceil((w.start - from) / ITEM), floor(w.start / ITEM))
+    if count <= 0 then return w end
+    local wide = window.new(w.start - count * ITEM)
+    local ok, problem = read_on(path, track, wide, wide.start, count * ITEM + window.CONTEXT,
+        function() return false end, math.huge)
+    if not ok then return nil, problem end
+    return window.join(wide, count, w)
+end
+
 local function read_tail(path, track, want, enough, every)
     local w = track.tail
     if not w then
@@ -528,13 +546,9 @@ local function read_tail(path, track, want, enough, every)
         track.tail, added = w, true
     end
     if track.duration - w.start < want - 1 and w.start > 0 then
-        -- Widen backwards, by a whole number of values.
-        local count = min(ceil((w.start + want - track.duration) / ITEM), floor(w.start / ITEM))
-        local wide = window.new(w.start - count * ITEM)
-        local ok, problem = read_on(path, track, wide, wide.start, count * ITEM + window.CONTEXT,
-            function() return false end, math.huge)
-        if not ok then return nil, problem end
-        track.tail, added = window.join(wide, count, w), true
+        local wide, problem = widen(path, track, w, track.duration - want)
+        if not wide then return nil, problem end
+        track.tail, added = wide, true
         enough(track.tail, track.duration, 0)
     end
     return track.tail, nil, added
@@ -660,7 +674,40 @@ local function is_episode(track)
     return track.duration >= M.SHORTEST_EPISODE and track.duration < M.LONGEST_EPISODE
 end
 
--- Reads only from `from` to `to`, or to the end without it.
+-- Audio from `from` to `to`, or to the end without it. All pieces that have been read are kept,
+-- and start at multiples of ITEM, so that only what is missing next to them is read.
+local function hear(path, track, from, to, enough, every)
+    if to and to >= (track.duration or math.huge) then to = nil end
+    local kept = track.kept or {}
+    track.kept = kept
+    local at, w = #kept + 1, nil
+    for i, piece in ipairs(kept) do
+        if piece.start < (to or math.huge) and window.stop(piece) > from then at, w = i, piece end
+    end
+    local before = w and max(w.start - from, 0)
+    local after = w and (w.to_end and 0 or max((to or math.huge) - window.stop(w), 0))
+    local problem
+    if not w or before + after > window.stop(w) - w.start then
+        if w then from, to = min(from, w.start), to and max(to, window.stop(w)) end
+        from = floor(from / ITEM) * ITEM
+        w, problem = read_on(path, track, window.new(from), from, to and to - from + 0.1, enough, every)
+    else
+        if after > 0 then
+            -- Silence alone would look like a failed seek, see decode.lua.
+            while w.items[#w.items] == match.SILENCE do w.items[#w.items] = nil end
+            local resume = window.resume(w)
+            w, problem = read_on(path, track, w, resume, to and to - resume + 0.1, enough, every)
+        end
+        if w and before > 0 then w, problem = widen(path, track, w, from) end
+        if w then enough(w, track.duration, 0) end
+    end
+    if w then kept[at] = w else table.remove(kept, at) end
+    return w, problem
+end
+
+local function all() return false end
+
+-- The same, also from what the cache has of the beginning or the end of the file.
 local function read_scene(path, kind, from, to, enough, every)
     local key = key_of(path)
     if not key then return nil end
@@ -671,9 +718,10 @@ local function read_scene(path, kind, from, to, enough, every)
         enough(w, track.duration, 0)
         return w
     end
-    local read = read_on(path, track, window.new(from), from, to and to - from, enough, every)
-    -- The beginning and the end of a file can be read on from there.
-    if read and not w and (part == "tail" or from == 0) then
+    local read = hear(path, track, from, to, enough, every)
+    -- They can be read on from there.
+    if read and (part == "tail" or read.start == 0)
+        and (not w or read.start <= w.start and window.stop(read) >= window.stop(w)) then
         track[part] = read
         cache.save_track(key, track)
     end
@@ -684,21 +732,21 @@ end
 -- never decides whether two episodes match.
 local function read_parts(path, first, second)
     local track = tracks[path] or {}
-    local count = floor((second[1] - first[1]) / ITEM)
-    local a = read_on(path, track, window.new(first[1]), first[1], first[2] - first[1], function() end, math.huge)
-    if not a then return nil end
-    local from = a.start + count * ITEM
-    local b = read_on(path, track, window.new(from), from, second[2] - from, function() end, math.huge)
+    local a = hear(path, track, first[1], first[2], all, math.huge)
+    local b = a and hear(path, track, second[1], second[2], all, math.huge)
     if not b then return nil end
     tracks[path] = track
-    for i = #a.items + 1, count do a.items[i] = match.SILENCE end
-    for i = #a.loud + 1, count * LOUD_PER_ITEM do a.loud[i] = BETWEEN end
-    return window.join(a, count, b)
+    if b.start <= a.start then return b end
+    local count = floor((b.start - a.start) / ITEM + 0.5)
+    local w = window.new(a.start)
+    for i = 1, count do w.items[i] = a.items[i] or match.SILENCE end
+    for i = 1, count * LOUD_PER_ITEM do w.loud[i] = a.loud[i] or BETWEEN end
+    return window.join(w, count, b)
 end
 
--- Compares only the ends of a scene that is as long as an opening. They have to be the
--- same in both episodes, a standard length apart, with a cut on both sides.
-local function ends_match(path, other, scene)
+-- Compares only the ends of a scene that is as long as an opening or ending. They have to be
+-- the same in both episodes, a standard length apart, with a cut on both sides.
+local function ends_match(path, other, kind, scene)
     local start, stop = scene.start, scene.stop
     if abs(stop - start - STANDARD[1]) > PARTS_OFF then start, stop = scene.box, scene.box + STANDARD[1] end
     local off = stop - start - STANDARD[1]
@@ -711,8 +759,8 @@ local function ends_match(path, other, scene)
     local theirs = mine and parts(other, scene.shift)
     if not theirs then return nil end
     local duration = tracks[path].duration
-    for _, found in ipairs(shared(mine, theirs, "op", duration)) do
-        if found.certain and in_place(found.section, "op", duration) then return found.section end
+    for _, found in ipairs(shared(mine, theirs, kind, duration)) do
+        if found.certain and in_place(found.section, kind, duration) then return found.section end
     end
 end
 
@@ -720,14 +768,12 @@ end
 -- search(), or nil if that does not settle it, and then whether no file looks alike.
 local function search_scenes(path, kind, siblings, songs)
     local rules = KINDS[kind]
-    local track = tracks[path] or cache.track(key_of(path) or "")
-    if track and track[rules.part] then return nil end -- nothing to save
     local mine, mine_from, mine_to, unsure
     local function listen(sibling, scene)
         local other = sibling.path
         M.trace("%s: the file looks like episode %g from %.0f to %.0f s (%+.2f)", kind, sibling.number,
             scene.start, scene.stop, scene.fit)
-        local section = kind == "op" and M.hurry and ends_match(path, other, scene)
+        local section = kind == "op" and M.hurry and ends_match(path, other, kind, scene)
         if section then return section, "episodes" end
         -- One of the ends can be some seconds off.
         local from, to = scene.start, scene.stop
@@ -797,6 +843,249 @@ local function search_scenes(path, kind, siblings, songs)
     return nil, unlike == min(HINTS, #siblings)
 end
 
+-- The same pictures ------------------------------------------------------------
+
+-- Loudness from `from` to `to`, or nil. Outside of the file it is silent.
+local function listen(path, from, to)
+    local duration = tracks[path].duration
+    local w = window.new(from)
+    if from < duration then w = hear(path, tracks[path], w.start, to, all, math.huge) end
+    if not w then return nil end
+    return function(time)
+        if time < 0 or time > duration - 0.3 then return 0 end
+        return w.loud[floor((time - w.start) / LOUD_STEP + 0.5) + 1] or 100
+    end
+end
+
+-- The silence between two times that has another one `usual` seconds later: its first and last
+-- moment. If there is none, adds where one of the two is silent to `half`, and whether that is
+-- the later one. Only reads some seconds of this file.
+local function silent_ends(path, from, to, usual, half)
+    from, to = max(from, 0), max(to, 0)
+    local at_stop = listen(path, from + usual - 0.2, to + usual + 0.2)
+    if not at_stop then return nil end
+    -- The quietest of some values, since the length can be off a little.
+    local function quietest(time)
+        local out = 100
+        for k = -4, 4 do out = min(out, at_stop(time + usual + k * LOUD_STEP)) end
+        return out
+    end
+    local count = floor((to - from) / LOUD_STEP)
+    local low, high
+    for i = 0, count do
+        if quietest(from + i * LOUD_STEP) <= QUIET then low, high = low or i, i end
+    end
+    if low then
+        -- Only what is a usual length before the silence matters.
+        local at_start = listen(path, from + low * LOUD_STEP, from + high * LOUD_STEP + ITEM)
+        if not at_start then return nil end
+        for _, level in ipairs { { SILENT, SILENT }, { QUIET, SILENT }, { SILENT, QUIET }, { QUIET, QUIET } } do
+            local first, found, best_first, best
+            for i = low, high do
+                local start = from + i * LOUD_STEP
+                if (at_start(start) <= level[1] or start == 0) and quietest(start) <= level[2] then
+                    if found and start - found > 1.5 then return nil end
+                    -- The start of a song can have short pauses, so the longest silence counts.
+                    if not found or start - found > PAUSE then first = start end
+                    found = start
+                    if not best or found - first >= best - best_first then best_first, best = first, found end
+                end
+            end
+            if best then return best_first, best end
+        end
+    end
+    local at_start = listen(path, from, to)
+    if not at_start then return nil end
+    local last
+    for i = 0, count do
+        local start = from + i * LOUD_STEP
+        local at_end = at_stop(start + usual) <= SILENT
+        if at_end or at_start(start) <= SILENT then
+            if last and start - last < 0.5 and half[#half].at_end == at_end then
+                half[#half].last = start
+            else
+                half[#half + 1] = { first = start, last = start, at_end = at_end }
+            end
+            last = start
+        end
+    end
+end
+
+-- The section that starts between `gap.first` and `gap.last`, where only one of its ends is
+-- silent. Both episodes have to sound the same inside of both ends, and differ outside of the
+-- other one, as the song can be a longer one.
+local function one_silence(path, other, shift, gap)
+    local usual = STANDARD[1]
+    local function parts(path, shift)
+        return read_parts(path, { max(gap.first + shift - EDGE - 1, 0), gap.last + shift + INSIDE },
+            { gap.first + shift + usual - INSIDE, gap.last + shift + usual + EDGE + 1 })
+    end
+    local mine = parts(path, 0)
+    local theirs = mine and parts(other, shift)
+    if not theirs then return nil end
+    local section = { start = gap.first, stop = gap.last + usual }
+    local list, count = differences(section, mine, theirs, shift)
+    local span, inside = floor(VOICE_SPAN / LOUD_STEP), floor((INSIDE - 1) / LOUD_STEP)
+    local wide = floor((gap.last - gap.first) / LOUD_STEP)
+    local function mean(from)
+        local sum, known = 0, 0
+        for i = from, from + span - 1 do
+            if list[i] then sum, known = sum + list[i], known + 1 end
+        end
+        return known > span / 2 and sum / known or 0
+    end
+    for i = 0, inside - span, floor(span / 4) do
+        if mean(1 + wide + i) >= VOICE or mean(count - wide - span + 1 - i) >= VOICE then return nil end
+    end
+    if mean(gap.at_end and 1 - span or count + 1) < VOICE then return nil end
+    local function loudness(time) return max(window.loudness(mine, time), window.loudness(theirs, time + shift)) end
+    local begins = change(list, 1, 1)
+    begins = begins and section.start + (begins - 1) * LOUD_STEP
+    local best, least
+    for i = 0, wide do
+        local start = gap.first + i * LOUD_STEP
+        local cost = loudness(start) + loudness(start + usual) + (begins and 10 * abs(start - begins) or 0)
+        for k = 1, 4 do
+            if loudness(start + k * 0.5) <= QUIET then cost = cost + 3 end
+        end
+        if not best or cost < least then best, least = start, cost end
+    end
+    return { start = best, stop = best + usual }
+end
+
+-- Where the sound of another episode is the same around a scene that has the same pictures. It
+-- has to be cut like an opening or ending, to go around all of the pictures, or to be as long
+-- as an opening or ending and have most of them. Then whether it is the first of these.
+local function same_sound(path, other, kind, scene)
+    local usual = STANDARD[1]
+    local from = min(scene.from, scene.last - usual) - AROUND
+    local to = max(scene.to, scene.first + usual) + AROUND
+    local function read(path, shift)
+        local duration = index.duration(path)
+        return read_scene(path, kind, max(from + shift, 0), to + shift < duration - REST and to + shift or nil,
+            function() end, math.huge)
+    end
+    -- A long song can go on outside of that.
+    for _ = 1, scene.count and 2 or 1 do
+        local mine = read(path, 0)
+        local theirs = mine and read(other, scene.shift)
+        for _, found in ipairs(theirs and shared(mine, theirs, kind, tracks[path].duration) or {}) do
+            local section = found.section
+            local common = overlap(section, { start = scene.first, stop = scene.last })
+            local around = section.start < scene.first + 1 and section.stop > scene.last - 1
+                or length(section) > usual - 1 and common > (scene.last - scene.first) / 2
+            local certain = found.certain and common > length(section) / 2
+            -- All of 52 parts with the usual length were openings or endings.
+            local whole = abs(length(section) - usual) < BESIDE and common > usual / 2
+            if certain or whole or scene.count and around and not found.trimmed then return section, certain end
+        end
+        from, to = from - REST, to + REST
+    end
+end
+
+-- The quickest way: the index of the files shows that another episode has the same pictures,
+-- often with the exact cuts at both ends. Else the sound there tells where they are. Returns
+-- the same as search(), or nil if that does not settle it, and then who has the same cuts.
+local function search_pictures(path, kind, siblings)
+    local at_end, windows = KINDS[kind].part == "tail", KINDS[kind].windows
+    local duration = index.duration(path)
+    if not duration then return nil end
+    local usual = STANDARD[1]
+    -- The section, and what settled it.
+    local function place(other, scene)
+        if scene.start then
+            return { start = scene.start, stop = scene.start + usual, exact = true }, "the cuts"
+        end
+        local function try(from, to, narrow)
+            if to - from > WIDEST then return nil end
+            local half = {}
+            local first, last = silent_ends(path, from, to, usual, half)
+            if first then
+                -- The silence belongs to what is before it, unless there is a cut in it.
+                local start, cuts = last, 0
+                if scene.count then
+                    start, cuts = index.start_between(path, other, scene.shift, first - BESIDE, last + BESIDE, last)
+                    -- Around a fade it can be silent for long. None of 77 sections had no cut at all.
+                    if cuts == 0 then return nil end
+                end
+                return { start = start, stop = start + usual, exact = cuts > 1 }, "the pictures and silences"
+            end
+            -- Music or voices can go right up to a cut on one side. That needs all of the other
+            -- silence, as it can be a long one.
+            if narrow then return nil end
+            table.sort(half, function(a, b) return abs(a.last - scene.first) < abs(b.last - scene.first) end)
+            for i = 1, min(#half, LISTEN) do
+                local section = one_silence(path, other, scene.shift, half[i])
+                if section then return section, "the pictures and the sound" end
+            end
+        end
+        local section, how
+        if scene.short and silent_ends(path, scene.short - MARGIN, scene.short + MARGIN, STANDARD[2], {}) then
+            return { start = scene.short, stop = scene.short + STANDARD[2] }, "the pictures and silences"
+        end
+        if scene.count then
+            if scene.maybe then section, how = try(scene.maybe - MARGIN, scene.maybe + MARGIN, true) end
+            if not section then section, how = try(scene.last - usual - MARGIN, scene.first + MARGIN) end
+            -- A card with a cut can be there in both episodes as well.
+            if not section then section, how = try(scene.last - usual - CARD, scene.first + CARD, true) end
+        else
+            section, how = try(scene.first - GUESS, scene.first + GUESS)
+            if not section then
+                local from, to = min(scene.first, scene.from), max(scene.first, scene.to - usual)
+                section, how = try(from - GUESS, to + GUESS, true)
+            end
+        end
+        if not section then section, how = same_sound(path, other, kind, scene), "the pictures and the sound" end
+        return section, how
+    end
+    local function settle(sibling, scene)
+        local other = sibling.path
+        M.trace("%s: the same pictures as episode %g from %.2f to %.2f s%s", kind, sibling.number, scene.first, scene.last,
+            scene.count and (", %d cuts"):format(scene.count) or (" (%+.2f)"):format(scene.fit))
+        local track = tracks[path] or cache.track(key_of(path)) or {}
+        track.duration = track.duration or duration
+        tracks[path] = track
+        if not is_episode(track) then return false, "not an episode" end
+        local section, how = place(other, scene)
+        if not section or not in_place(section, kind, duration) then return nil end
+        section.start, section.stop = max(section.start, 0), min(section.stop, duration)
+        local silent = subtitles.silent(path, other, section.start, section.stop, scene.shift, kind == "ed")
+        if silent == false or silent == nil and kind == "ed" then
+            M.trace("%s:   %.2f to %.2f s, but somebody may talk there", kind, section.start, section.stop)
+            -- The sound tells that as well, if it has the same section.
+            local heard, certain = same_sound(path, other, kind, scene)
+            if not certain or abs(heard.start - section.start) > AGREED
+                or abs(heard.stop - section.stop) > AGREED then
+                return nil
+            end
+            return heard, "the pictures and the sound"
+        end
+        return section, how
+    end
+    local best, with
+    for i = 1, min(NEARLY, #siblings) do
+        local other = siblings[i].path
+        local scene = index.shared(path, other, at_end, windows[#windows])
+        -- An ending can have too few cuts, while another episode has more of the same.
+        local certain = scene ~= false
+        if not scene then
+            local alike = index.same(path, other, at_end, windows[#windows])
+            scene = alike and alike.fit > (certain and 0 or CLEARLY)
+                and { first = alike.box, last = alike.box + usual, shift = alike.shift, fit = alike.fit,
+                    from = min(alike.start, alike.stop - usual), to = max(alike.stop, alike.start + usual) }
+        end
+        if scene and in_place({ start = scene.first, stop = scene.last }, kind, duration) then
+            certain = certain and (scene.count or scene.fit > CLEARLY)
+            if certain or not best or scene.fit > best.fit then best, with = scene, siblings[i] end
+            if certain then break end
+        end
+    end
+    if not best then return nil end
+    local section, how = settle(with, best)
+    if section == nil then return nil, best.count and with end
+    return section, how
+end
+
 -- When the sound does not settle it --------------------------------------------
 
 -- A section that only one other episode has and whose ends are not certain. It counts if this
@@ -861,18 +1150,36 @@ local function without_the_sound(path, kind, siblings, candidates, covered)
     end
 end
 
+-- Whether the episode is over after an ending. Reads what follows if that is not known.
+local function is_over(path, stop)
+    local track = tracks[path]
+    local over = nothing_follows(track.tail, stop, track.duration)
+    if over == nil or over == false and not track.tail and track.duration - stop >= CARDS then
+        if index.goes_on(path, stop, CARDS - 5) then return false end
+        read_scene(path, "ed", max(stop - 1, 0), nil, function(w, duration)
+            over = nothing_follows(w, stop, duration)
+            return over ~= nil
+        end, ASK_SONGS)
+    end
+    return over
+end
+
 -- Returns the section and what settled it. Updates the list of songs.
 local function search(path, kind, siblings, songs)
-    local section, how = search_scenes(path, kind, siblings, songs)
-    if section ~= nil then
-        if section and kind == "ed" then
-            -- What follows decides where it stops.
-            read(path, kind, 0, function(w, duration)
-                return nothing_follows(w, section.stop, duration) ~= nil
-            end, ASK_SONGS)
+    local track = tracks[path] or cache.track(key_of(path) or "")
+    local saved = track and track[KINDS[kind].part]
+    local section, how = search_pictures(path, kind, siblings)
+    if section ~= nil then return section, how end
+    if how then
+        -- That one is the most likely to have the same song.
+        local first = { how }
+        for _, sibling in ipairs(siblings) do
+            if sibling ~= how then first[#first + 1] = sibling end
         end
-        return section, how
+        siblings, how = first, nil
     end
+    if not saved then section, how = search_scenes(path, kind, siblings, songs) end
+    if section ~= nil then return section, how end
     local rules, unlike = KINDS[kind], how
     local candidates = {} -- sections that are not certain yet, with who shares them
     local covered = {} -- the same music with voices on it, in this or in another episode
@@ -910,13 +1217,24 @@ local function search(path, kind, siblings, songs)
         local reach = min((known or unlike) and rules.windows[NORMAL] * 4 / 3 or want, duration / 2)
         -- The usual ending is as far from the end everywhere.
         if kind == "ed" then reach = min(reach, want) end
-        local compared = min(EPISODES[stage], #siblings)
+        -- Another song that only some episodes have comes with its pictures.
+        local others = known and {} or siblings
+        for i = 1, known and min(HINTS, #siblings) or 0 do
+            if i <= EPISODES[NORMAL]
+                or index.same(path, siblings[i].path, rules.part == "tail", rules.windows[#rules.windows]) ~= false then
+                others[#others + 1] = siblings[i]
+            end
+        end
+        local compared = min(EPISODES[stage], #others)
         -- More likely the usual song is just outside this window.
         if known and not last then compared = 0 end
         -- When the usual song is known, others with the same music do not tell more.
-        for i = 1, last and not known and min(MOST_EPISODES, #siblings) or compared do
-            if i > compared and #candidates == 0 and #covered == 0 then break end
-            local other = siblings[i].path
+        for i = 1, last and not known and min(MOST_EPISODES, #others) or compared do
+            -- A piece of a song stays one, however many have it.
+            local open = #covered > 0
+            for _, c in ipairs(candidates) do open = open or kind == "op" or not is_piece(c.section, duration) end
+            if i > compared and not open then break end
+            local other = others[i].path
             -- Only those are left to settle, so further episodes are read just that far.
             local extent = i > compared and min(farthest() + STANDARD[1] - SHORTEST + AROUND, reach, rules.windows[NORMAL]) or reach
             -- Decoding stops early once this other episode settles it.
@@ -935,7 +1253,7 @@ local function search(path, kind, siblings, songs)
             -- An opening can be played as the ending and the other way round.
             local opposite = theirs and tracks[other][rules.other]
             if #list == 0 and opposite then list = shared(mine, opposite, kind, duration) end
-            M.trace("%s: compared with episode %g, %d shared parts", kind, siblings[i].number, #list)
+            M.trace("%s: compared with episode %g, %d shared parts", kind, others[i].number, #list)
             for _, found in ipairs(list) do
                 M.trace("%s:   %.2f to %.2f s, %s%s", kind, found.section.start, found.section.stop,
                     found.trimmed and "other sound next to it, " or "",
@@ -1001,14 +1319,6 @@ local function search_alone(path, kind)
     return section or false, how or "nothing to compare with"
 end
 
--- Whether the song of an opening is known.
-local function has_opening(songs)
-    for _, song in ipairs(songs) do
-        if song.kind == "op" then return true end
-    end
-    return false
-end
-
 -- What a "nothing" depends on: the episodes and songs there are.
 local function evidence_of(siblings, songs)
     local parts = { #songs }
@@ -1029,14 +1339,23 @@ function M.cached(path, kind)
     return cache.outcome(key, kind, evidence_of(show.siblings(path, episode), cache.songs(episode.show, pick.language)))
 end
 
--- Keeps the song of an opening that was found in a hurry. Later episodes can need it when
--- this one has been deleted.
+-- Keeps the songs of an episode whose opening and ending were found without listening to them.
+-- Later episodes can need them when this one has been deleted.
 function M.keep(path)
-    local episode = show.parse(path)
-    if not episode or not M.cached(path, "op") then return end
-    local siblings, songs = show.siblings(path, episode), cache.songs(episode.show, pick.language)
-    if #siblings == 0 or has_opening(songs) then return end
-    if search(path, "op", siblings, songs) then cache.save_songs(episode.show, pick.language, songs) end
+    local episode, key = show.parse(path), key_of(path)
+    if not episode or not key then return end
+    local songs, known = cache.songs(episode.show, pick.language), {}
+    for _, song in ipairs(songs) do known[song.kind] = true end
+    for _, kind in ipairs { "op", "ed" } do
+        local section = not known[kind] and M.cached(path, kind)
+        -- What follows an ending up to the end of the file does not belong to the song.
+        local stop = section and min(section.stop, section.start + STANDARD[1])
+        local w = section and read_scene(path, kind, max(section.start - 1, 0), stop + 1, function() end, math.huge)
+        if w then
+            table.insert(songs, 1, make_song(kind, w, { start = section.start, stop = stop }, { first = 0, last = #w.items }))
+            cache.save_songs(episode.show, pick.language, songs)
+        end
+    end
 end
 
 -- Returns a section or false, what settled it, and the seconds of audio decoded; or
@@ -1061,8 +1380,10 @@ function M.find(path, kind)
     if section == nil then return nil, how end
     if section then
         local track = tracks[path]
-        section = index.snap(section, index.cuts(path) or frames.cuts(path, section), STANDARD)
-        if nothing_follows(track.tail, section.stop, track.duration) then section.stop = track.duration end
+        if not section.exact then
+            section = index.snap(section, index.cuts(path) or frames.cuts(path, section, STANDARD), STANDARD)
+        end
+        if kind == "ed" and is_over(path, section.stop) then section.stop = track.duration end
         if kind == "ed" and is_piece(section, track.duration) then section, how = false, "only a piece of the song" end
     end
     if #songs > 0 then cache.save_songs(episode.show, pick.language, songs) end

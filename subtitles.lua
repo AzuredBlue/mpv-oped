@@ -2,10 +2,10 @@
 --
 -- The index of a Matroska file lists every subtitle line, so only some of the lines have
 -- to be read, not the video around them. Lyrics and signs have another style than the
--- dialogue. Without styles, every line counts as dialogue.
+-- dialogue. Without styles, every line counts as dialogue unless its text says otherwise.
 
 local matroska = require "matroska"
-local floor, max = math.floor, math.max
+local abs, floor, max = math.abs, math.floor, math.max
 
 local M = {}
 
@@ -17,8 +17,15 @@ local SHORTEST = 0.3
 local SAMPLE, MOST = 20, 30
 -- So few lines of dialogue can be a sign or the last words of a scene.
 local FEW = 3
+-- An opening still counts with a narrator on a part of it.
+local FEW_IN_OPENING = 6
 -- Seconds around the part whose lines are not read for the style.
 local AROUND = 5
+-- Seconds by which the shift between two episodes can be off, and the length and the distance
+-- of lines that are the same.
+local NEAR, SAME = 2, 0.05
+-- Seconds at both ends of an ending where the story can still go on.
+local BESIDE = 10
 local NOT_DIALOGUE = { "sign", "song", "forced", "comment" }
 
 local function is_dialogue(track)
@@ -39,13 +46,18 @@ function M.open(path)
         for _, track in ipairs(info and info.tracks or {}) do
             if is_dialogue(track) then
                 local lines = {}
-                matroska.entries(info, track.number, function(time, cluster, block, duration)
-                    if block and duration and duration >= SHORTEST then
-                        lines[#lines + 1] = { start = time, stop = time + duration, cluster = cluster, block = block }
+                for _, entry in ipairs(matroska.entries(info, track.number)) do
+                    if entry.block and entry.duration and entry.duration >= SHORTEST then
+                        lines[#lines + 1] = {
+                            start = entry.time, stop = entry.time + entry.duration, cluster = entry.cluster, block = entry.block,
+                        }
                     end
-                end)
+                end
                 if #lines >= max(FEWEST, best and #best.lines + 1 or 0) then
-                    best = { path = path, info = info, lines = lines, styled = track.codec:find("ASS") or track.codec:find("SSA") }
+                    best = {
+                        path = path, info = info, track = track.number, lines = lines,
+                        styled = track.codec:find("ASS") or track.codec:find("SSA"),
+                    }
                 end
             end
         end
@@ -55,39 +67,124 @@ function M.open(path)
     return ok and said or nil
 end
 
--- How many of up to `most` lines, evenly spread over the list, have each style.
-local function styles(file, info, lines, most)
-    local count, step = {}, max(#lines / most, 1)
+-- The lines between two times that are not in the subtitles of another episode, which has the
+-- same scene about `shift` seconds later. Lyrics and signs are in both, at the same distance.
+-- The second result has those of them that are close to one of the ends.
+function M.own(said, other, start, stop, shift)
+    local lines, count, most = {}, {}, 0
+    for _, line in ipairs(said.lines) do
+        if line.start > start + 2 and line.stop < stop - 2 then lines[#lines + 1] = line end
+    end
+    local function each_match(found)
+        -- The index is in the order of time. Animated lyrics can be thousands of lines.
+        local first = 1
+        for i, line in ipairs(lines) do
+            local at = line.start + shift
+            while other.lines[first] and other.lines[first].start <= at - NEAR do first = first + 1 end
+            for k = first, #other.lines do
+                local theirs = other.lines[k]
+                if theirs.start >= at + NEAR then break end
+                if abs((theirs.stop - theirs.start) - (line.stop - line.start)) < SAME then
+                    found(i, floor((theirs.start - at) / SAME + 0.5))
+                end
+            end
+        end
+    end
+    each_match(function(_, off) count[off] = (count[off] or 0) + 1 end)
+    local best
+    for off, number in pairs(count) do
+        number = number + (count[off - 1] or 0) + (count[off + 1] or 0)
+        if number > most then best, most = off, number end
+    end
+    local shared, own, beside = {}, {}, {}
+    each_match(function(i, off) shared[i] = shared[i] or abs(off - best) <= 1 end)
+    for i, line in ipairs(lines) do
+        if not shared[i] then
+            own[#own + 1] = line
+            if line.start < start + BESIDE or line.stop > stop - BESIDE then beside[#beside + 1] = line end
+        end
+    end
+    return own, beside
+end
+
+-- Calls `found(style, text, left)` for up to `most` lines, evenly spread over the list, until it
+-- returns true. `left` is how many are still to come.
+local function each_line(said, file, lines, most, found)
+    local step = max(#lines / most, 1)
     for i = 1, #lines, step do
         local line = lines[floor(i)]
-        local style = matroska.block(file, info, line.cluster, line.block):match("^%d+,%d+,([^,]*),") or ""
-        count[style] = (count[style] or 0) + 1
+        local text, style = matroska.block(file, said.info, said.track, line.cluster, line.block), ""
+        if said.styled then
+            style, text = text:match("^%d+,%d+,([^,]*),[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,(.*)")
+        end
+        if found(style or "", text or "", floor((#lines - i) / step)) then return end
     end
-    return count
+end
+
+-- Whether a text is not marked as music, a sound in brackets, or a sign in capitals.
+local function is_speech(text)
+    text = text:gsub("{.-}", ""):gsub("<.->", ""):gsub("\\[Nnh]", " "):match("^%s*(.-)%s*$")
+    if text:find("\226\153[\170\171]") or text:find("^%[.*%]$") or text:find("^%(.*%)$") then return false end
+    return text:find("[%l\128-\255]") ~= nil
+end
+
+-- Whether more than `few` of some lines are dialogue, or nil if that cannot be read. The style
+-- of the dialogue is the usual one of the lines that are not between two times.
+local function spoken(said, lines, few, start, stop)
+    if #lines <= few then return false end
+    local outside = {}
+    for _, line in ipairs(said.lines) do
+        if line.start < start - AROUND or line.start > stop + AROUND then outside[#outside + 1] = line end
+    end
+    local file = io.open(said.path, "rb")
+    if not file then return nil end
+    local ok, talk = pcall(function()
+        local speech, most = {}, 0
+        each_line(said, file, lines, MOST, function(style, text, left)
+            if is_speech(text) then speech[style] = (speech[style] or 0) + 1 end
+            most = max(most, speech[style] or 0)
+            return most + left <= few or not said.styled and most > few
+        end)
+        if most <= few or not said.styled then return most > few end
+        local count, usual, second = {}, nil, 0
+        each_line(said, file, outside, SAMPLE, function(style, _, left)
+            count[style] = (count[style] or 0) + 1
+            if not usual or count[style] > count[usual] then
+                usual, second = style, usual and usual ~= style and count[usual] or second
+            elseif style ~= usual then
+                second = max(second, count[style])
+            end
+            return count[usual] > second + left
+        end)
+        return not usual or (speech[usual] or 0) > few
+    end)
+    file:close()
+    if ok then return talk end
 end
 
 -- Whether people talk between two times, or nil if that cannot be read.
 function M.talk(said, start, stop)
-    local inside, outside = {}, {}
+    local inside = {}
     for _, line in ipairs(said.lines) do
-        if line.start > start + 2 and line.stop < stop - 2 then
-            inside[#inside + 1] = line
-        elseif line.start < start - AROUND or line.start > stop + AROUND then
-            outside[#outside + 1] = line
-        end
+        if line.start > start + 2 and line.stop < stop - 2 then inside[#inside + 1] = line end
     end
-    if not said.styled or #inside <= FEW then return #inside > FEW end
-    local file = io.open(said.path, "rb")
-    if not file then return nil end
-    local ok, talk = pcall(function()
-        local usual, most = nil, 0
-        for style, count in pairs(styles(file, said.info, outside, SAMPLE)) do
-            if count > most then usual, most = style, count end
-        end
-        return (styles(file, said.info, inside, MOST)[usual] or 0) > FEW
-    end)
-    file:close()
-    if ok then return talk end
+    return spoken(said, inside, FEW, start, stop)
+end
+
+-- Whether nobody talks in a scene that `other` has as well, see own(). Nil if the subtitles do
+-- not tell. In an `ending`, single lines close to its ends count as well.
+function M.silent(path, other, start, stop, shift, ending)
+    local said = M.open(path)
+    if not said then return nil end
+    local theirs, talk = M.open(other), nil
+    if theirs then
+        local own, beside = M.own(said, theirs, start, stop, shift)
+        if ending and spoken(said, beside, 0, start, stop) ~= false then return false end
+        talk = spoken(said, own, ending and FEW or FEW_IN_OPENING, start, stop)
+    else
+        talk = M.talk(said, start, stop)
+    end
+    if talk ~= nil then return not talk end
 end
 
 return M

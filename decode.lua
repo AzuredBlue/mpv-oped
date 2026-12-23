@@ -10,6 +10,8 @@ local M = {}
 local RATE = 11025
 -- Seconds of digital silence at the start of a part that make the seek suspicious.
 local LATE = 5
+-- Seconds before a silent part in which there is sound if the seek was right.
+local EARLIER = 10
 local max = math.max
 local on_windows = mp.get_property("platform") == "windows"
 -- Codes and names of a language, the first being the one used here.
@@ -126,6 +128,19 @@ local function run_checked(path, pick, by_id, start, length, sink)
         return sink(meta, data)
     end, "")
     if not meta or sound then return meta end
+    if start > EARLIER then
+        local left = EARLIER * RATE * 2
+        meta = run(path, pick, by_id, start - EARLIER, length and length + EARLIER, function(meta, data)
+            if left > 0 then
+                sound = sound or data:sub(1, left):find("[^%z]") ~= nil
+                left, data = max(left - #data, 0), data:sub(left + 1)
+                if left == 0 and not sound then return true end
+                if data == "" then return false end
+            end
+            return sink(meta, data)
+        end, "")
+        if sound then return meta end
+    end
     return run(path, pick, by_id, start, length, sink, "lavf")
 end
 

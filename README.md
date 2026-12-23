@@ -3,8 +3,8 @@
 An mpv script that finds the opening and ending of anime episodes by itself,
 marks them as chapters and shows a skip button, like a streaming service.
 
-It listens for the music that neighbouring episodes share. There is nothing to
-mark, no online database and no key to press: open an episode and the chapters
+It looks for the pictures and the music that neighbouring episodes share. There is
+nothing to mark, no online database and no key to press: open an episode and the chapters
 `OP`, `Episode` and `ED` appear a moment later.
 
 ## Install
@@ -101,36 +101,52 @@ at once. Otherwise it starts a second mpv, without a window, after the first fra
 is on screen, and never waits for it. It watches properties instead of polling, and
 between jobs nothing else runs.
 
-The second mpv runs `worker.lua`, which
+The second mpv runs `worker.lua`, which takes the quick way first:
 
-1. looks for the same scene in this and in the nearest episodes without decoding
-   anything (`index.lua`). Matroska files list their keyframes, and that shows how much
-   data every second takes. It is nearly the same for the same scene;
-2. decodes the audio there (`decode.lua`): of an opening only its beginning and its end,
-   of an ending all of it. If there is no such scene, or the audio does not agree, or it
-   is another kind of file, it reads the first or last few minutes instead, and widens
+1. It looks for the same scene in this and in the nearest episodes without decoding
+   anything (`index.lua`). Matroska files list their keyframes, and most encoders put one on
+   every cut. The same scene has its cuts at the same distances, to the millisecond, and
+   nothing else has nine of them. Often the first and the last one are 90 seconds apart,
+   and that is the answer, after reading some kilobytes.
+2. The files of streaming services have a keyframe every two seconds instead, and some
+   scenes have few cuts. There the data that every second takes shows about where the scene
+   is, as that is nearly the same for the same scene.
+3. Then it listens for two silences 90 seconds apart in the few seconds where the scene can
+   start and end, or 60 seconds if the cuts say so. If only one end is silent, the other
+   episode has to sound the same inside of both ends, and not outside of them. If that does
+   not settle it, it compares the sound of the whole scene.
+4. It checks that nobody talks there (`subtitles.lua`). The index lists the subtitles as well.
+   Lines that both episodes have at the same distance are lyrics or signs. Others can be
+   dialogue, which their style and their text tell.
+
+That settles most files. For the others, it
+
+1. decodes the audio where the scene is (`decode.lua`): of an opening only its beginning and
+   its end, of an ending all of it. If there is no such scene, or the audio does not agree, or
+   it is another kind of file, it reads the first or last few minutes instead, and widens
    that in two steps up to the first twelve or the last eight minutes;
-3. turns it into a Chromaprint fingerprint, 32 bits for every 0.12 seconds
+2. turns it into a Chromaprint fingerprint, 32 bits for every 0.12 seconds
    (`fingerprint.lua`);
-4. compares it with the openings and endings already known for this show, while
+3. compares it with the openings and endings already known for this show, while
    still decoding, and stops at the first hit (`detect.lua`, `match.lua`);
-5. otherwise compares it with the nearest episodes. A match of a standard length
+4. otherwise compares it with the nearest episodes. A match of a standard length
    (90 or 60 seconds) between two cuts is accepted at once. Anything else needs a
    second episode that agrees, and up to ten are asked if the first ones only have
    part of the song or talk over it, unless the usual song of the show is known;
-6. places both ends on the silence around the cuts, or where the two episodes start
-   and stop sounding the same, and then on the exact cut. Most files have it in their
-   index. For the others, such as those of streaming services, it looks at the two
-   seconds of video around each end (`frames.lua`). If the section has a standard
-   length, a cut at one end places both;
-7. compares how loud the song is in both. A voice on top of it shows as a difference,
+5. compares how loud the song is in both. A voice on top of it shows as a difference,
    and an ending is only marked where there is none;
-8. if that does not settle it, looks for two silences 90 seconds apart. They count if the
+6. if that does not settle it, looks for two silences 90 seconds apart. They count if the
    music of one other episode or the same picture agrees with them, or if the subtitles
-   show that nobody talks there (`subtitles.lua`). The index of a Matroska file lists the
-   subtitles too (`matroska.lua`), so only a few lines are read.
+   show that nobody talks there. Only a few lines are read for that (`matroska.lua`).
 
-When the current episode is done, it prepares the next one in the same way.
+Both ends are placed on the silence around the cuts, or where the two episodes start and
+stop sounding the same, and then on the exact cut. Most files have it in their index. For
+the others, the frames in the file mostly tell it: the first one after a cut is a whole
+picture. If that is not clear, it looks at the two seconds of video around each end
+(`frames.lua`). If the section has a standard length, a cut at one end places both.
+
+When the current episode is done, it stores the songs of it and prepares the next one in the
+same way.
 
 Decoding runs with the lowest CPU and disk priority and reads one file at a time.
 Results live in `mpv-oped` in mpv's cache folder, never next to the videos. Each

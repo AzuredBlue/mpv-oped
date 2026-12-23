@@ -6,10 +6,11 @@ local mp = require "mp"
 local utils = require "mp.utils"
 package.path = utils.join_path(mp.get_property("working-directory"), "?.lua") .. ";" .. package.path
 local bit = bit or bit32 or require "bit"
+local unpack = unpack or table.unpack
 
 local cache, detect, fingerprint = require "cache", require "detect", require "fingerprint"
 local index, match, show, window = require "index", require "match", require "show", require "window"
-local subtitles = require "subtitles"
+local frames, subtitles = require "frames", require "subtitles"
 
 local temporary = os.tmpname()
 os.remove(temporary)
@@ -266,6 +267,24 @@ local function season(name, songs)
     return first
 end
 
+function tests.a_song_is_known_after_its_episode_is_gone()
+    detect.setup(nil, "ja")
+    local first, second = season("Kept", { {}, {} }), cache.path("Kept - 02.mkv")
+    local start = window.time({ start = 500 }, 2500 + STORY + 120)
+    local stop = start + (SONG - 120) * window.ITEM
+    -- It was found without listening to it, and silent credits follow.
+    cache.save_outcome(cache.key(first, "ja"), "ed", "", { start = start, stop = stop })
+    detect.keep(first)
+    local songs = cache.songs(show.parse(first).show, "ja")
+    equal(#songs, 1)
+    equal(songs[1].kind, "ed")
+    near(songs[1].length, stop - start, 0.01)
+    os.remove(first)
+    local found = detect.find(second, "ed")
+    near(found.start, start, 0.2)
+    near(found.stop, stop, 0.2)
+end
+
 function tests.an_episode_with_voices_on_the_song_confirms_it()
     detect.setup(nil, "ja")
     local start = window.time({ start = 500 }, 2500 + STORY + 120)
@@ -339,16 +358,19 @@ function tests.one_uncertain_match_of_an_unusual_length_is_not_enough()
     equal(detect.find(path, "ed"), false)
 end
 
+local function number(value, count)
+    local out = ""
+    for _ = 1, count do out, value = string.char(value % 256) .. out, math.floor(value / 256) end
+    return out
+end
+
+local function element(id, content) return id .. "\1" .. number(#content, 7) .. content end
+
 -- A Matroska file without content whose index has a keyframe every second. `sizes` are the
 -- bytes between them. `moved` has other times for some of them. `lines` are subtitles:
--- { start, length, style, text }, and `codec` is what they are stored as.
-local function matroska(name, sizes, moved, lines, codec)
-    local function number(value, count)
-        local out = ""
-        for _ = 1, count do out, value = string.char(value % 256) .. out, math.floor(value / 256) end
-        return out
-    end
-    local function element(id, content) return id .. "\1" .. number(#content, 7) .. content end
+-- { start, length, style, text }, and `codec` is what they are stored as. `pictures` are the
+-- times of the frames in the file, with true for whole pictures.
+local function matroska(name, sizes, moved, lines, codec, pictures)
     local cues, position = {}, 0
     -- One cluster with all the lines, at the very start.
     local cluster = ""
@@ -359,12 +381,22 @@ local function matroska(name, sizes, moved, lines, codec)
         cluster = cluster .. element("\160", element("\161", "\130\0\0\0" .. ("0,0,%s,,0,0,0,,%s"):format(line[3], line[4])))
     end
     cluster = element("\31\67\182\117", cluster)
+    local order = {}
+    for time in pairs(pictures or {}) do order[#order + 1] = time end
+    table.sort(order)
+    for _, time in ipairs(order) do
+        -- H.264, after a delimiter.
+        cluster = cluster .. element("\31\67\182\117", element("\231", number(time * 1000 - 500, 4)) .. element("\160",
+            element("\161", "\129" .. number(500, 2) .. "\0" .. "\0\0\0\2\9\16" .. "\0\0\0\4\65"
+                .. (pictures[time] and "\136" or "\154") .. "\1\2")))
+    end
     for second = 0, #sizes do
         cues[#cues + 1] = element("\187", element("\179", number((moved and moved[second] or second) * 1000, 4))
             .. element("\183", element("\247", "\1") .. element("\241", number(position, 6))))
         position = position + (sizes[second + 1] or 0)
     end
-    local tracks = element("\22\84\174\107", element("\174", element("\215", "\1") .. element("\131", "\1"))
+    local tracks = element("\22\84\174\107", element("\174", element("\215", "\1") .. element("\131", "\1")
+        .. element("\134", "V_MPEG4/ISO/AVC"))
         .. element("\174", element("\215", "\2") .. element("\131", "\17") .. element("\134", codec or "S_TEXT/ASS")))
     local function seek_head(place)
         return element("\17\77\155\116", element("\77\187",
@@ -427,6 +459,79 @@ function tests.the_index_has_cuts_or_does_not()
     equal(index.cuts(matroska("regular.mkv", constant(100000, 300))), nil)
 end
 
+-- A file with cuts at some times, and others before and after them.
+local function with_cuts(name, times)
+    local moved, count, time, i = {}, 0, 0, 0
+    local others = noise(#name, 1000)
+    while time < 1000 do
+        i, time = i + 1, time + 2 + others[i + 1] % 9000 / 1000
+        if times[1] and time > times[1] - 4 then
+            for _, cut in ipairs(times) do moved[count], count, time = cut, count + 1, cut end
+            times = {}
+        else
+            moved[count], count = time, count + 1
+        end
+    end
+    return matroska(name, constant(100000, count - 1), moved)
+end
+
+function tests.the_same_cuts_show_where_a_section_is()
+    local scene = { 0, 5.1, 11.3, 19.8, 27.2, 33.9, 45.5, 52.7, 60.4, 71.6, 83.2, 90 }
+    local function at(start, first, last)
+        local out = {}
+        for i = first or 1, last or #scene do out[#out + 1] = start + scene[i] end
+        return out
+    end
+    local first, second = with_cuts("a1.mkv", at(200.5)), with_cuts("b21.mkv", at(140.3))
+    local found = index.shared(first, second, false, 720)
+    near(found.start, 200.5, 0.001)
+    near(found.shift, -60.2, 0.001)
+    equal(found.count, 12)
+    -- Without the last cut in one of them, the other one still has it.
+    found = index.shared(first, with_cuts("c321.mkv", at(140.3, 1, 11)), false, 720)
+    equal(found.start, nil)
+    near(found.maybe, 200.5, 0.001)
+    -- Not many cuts, and too far from the start.
+    equal(index.shared(first, with_cuts("d4321.mkv", at(140.3, 1, 7)), false, 720), false)
+    equal(index.shared(first, second, false, 180), false)
+    equal(index.shared(first, matroska("regular.mkv", constant(100000, 300)), false, 720), nil)
+
+    -- Of the times in a silence, the one with cuts counts.
+    local start, count = index.start_between(first, second, -60.2, 199, 202, 201.5)
+    near(start, 200.5, 0.001)
+    equal(count, 4)
+    start, count = index.start_between(first, second, -60.2, 201, 202, 201.5)
+    equal(start, 201.5)
+    equal(count, 0)
+end
+
+function tests.whole_pictures_show_cuts_without_decoding()
+    local pictures = {}
+    for i = 0, 200 do pictures[9 + i / 25] = false end
+    for i = 0, 200 do pictures[99 + i / 25] = false end
+    -- A cut, the picture that comes a second after it, and a cut 90 seconds later.
+    pictures[12.2], pictures[13.201], pictures[102.2] = true, true, true
+    local function cuts_of(name, start, stop)
+        local path = matroska(name, constant(0, 300), nil, nil, nil, pictures)
+        local out = {}
+        for _, time in ipairs(frames.cuts(path, { start = start, stop = stop }, { 90, 60.05 })) do
+            out[#out + 1] = ("%.1f"):format(time)
+        end
+        return table.concat(out, " ")
+    end
+    equal(cuts_of("whole.mkv", 12.5, 102.5), "12.2 102.2")
+    -- The keyframes in the index are there for no cut, and two cuts are not clear.
+    pictures[13] = true
+    equal(cuts_of("whole.mkv", 12.5, 102.5), "12.2 102.2")
+    pictures[12.4], pictures[102.4] = true, true
+    equal(cuts_of("whole.mkv", 12.5, 102.5), "")
+    pictures[12.4], pictures[102.4] = nil, nil
+    -- An ending that fades out.
+    pictures[102.2] = nil
+    equal(cuts_of("whole.mkv", 12.5, 102.5), "12.2")
+    equal(cuts_of("whole.mkv", 12.8, 102.8), "")
+end
+
 function tests.sections_end_on_cuts()
     local function snapped(start, stop, ...)
         local cuts = select("#", ...) > 0 and { ... } or { 40.3, 130.2, 200.4, 250.1, 250.7 }
@@ -464,6 +569,56 @@ function tests.subtitles_tell_whether_people_talk()
     equal(subtitles.talk(said, 205, 295), true)
     equal(subtitles.open(matroska("none.mkv", sizes)), nil)
     equal(subtitles.open(cache.path("missing.mkv")), nil)
+end
+
+function tests.lines_that_both_episodes_have_are_no_dialogue()
+    local sizes = constant(100000, 1000)
+    -- Lyrics with irregular times, `shift` seconds later, among other lines.
+    local function lines(seed, shift, ...)
+        local out = { ... }
+        for i, v in ipairs(noise(seed, 200)) do
+            local time = 4 * i + v % 100 / 50
+            if time < 295 + shift or time > 395 + shift then out[#out + 1] = { time, 1 + v % 7 / 7, "Default", "Hello" } end
+        end
+        for i, v in ipairs(noise(5, 20)) do
+            out[#out + 1] = { 300 + shift + 4 * i + v % 100 / 50, 1.5 + v % 9 / 9, "Default", "La la" }
+        end
+        table.sort(out, function(a, b) return a[1] < b[1] end)
+        return out
+    end
+    local function silent(ending, ...)
+        local first = matroska("first.mkv", sizes, nil, lines(1, 0, ...))
+        return subtitles.silent(first, matroska("second.mkv", sizes, nil, lines(2, 41)), 300, 390, 41.6, ending)
+    end
+    equal(silent(true), true)
+    -- A single line counts if it is at one of the ends, unless it has the style of a sign.
+    equal(silent(true, { 340.3, 2.9, "Default", "Hey" }), true)
+    equal(silent(true, { 303.3, 2.9, "Default", "Hey" }), false)
+    equal(silent(false, { 303.3, 2.9, "Default", "Hey" }), true)
+    equal(silent(true, { 303.3, 2.9, "Sign", "Hey" }), true)
+    -- Music, sounds and titles have the style of the dialogue in some files.
+    for _, text in ipairs { "{\\an8}~ \226\153\170", "[energetic\\Nmusic]", "(applause)", "<b>SEASON 2</b>", "" } do
+        equal(silent(true, { 303.3, 2.9, "Default", text }), true)
+    end
+    equal(silent(true, { 303.3, 2.9, "Default", "\227\129\138\227\129\132" }), false)
+    -- An opening can have some lines on it, an ending cannot.
+    local narrator = {}
+    for i = 1, 5 do narrator[i] = { 320.3 + 5 * i, 2.9, "Default", "Hey" } end
+    equal(silent(false, unpack(narrator)), true)
+    equal(silent(true, unpack(narrator)), false)
+    equal(subtitles.silent(matroska("none.mkv", sizes), cache.path("missing.mkv"), 300, 390, 0), nil)
+end
+
+function tests.a_line_is_found_after_a_cluster_head_of_any_size()
+    local block = element("\160", element("\161", "\130\0\0\0Hello"))
+    for _, size in ipairs { "\255", "\64\99", "\16\0\0\99", "\1\0\0\0\0\0\0\99" } do
+        local file = io.open(cache.path("line.mkv"), "w+b")
+        file:write("before", "\31\67\182\117", size, element("\231", "\0"), block, block)
+        local function read(track) return require("matroska").block(file, { start = 2 }, track, 4, #element("\231", "\0")) end
+        equal(read(2), "Hello")
+        equal(pcall(read, 1), false)
+        file:close()
+    end
 end
 
 -- An episode with 90 s of music that no other one has, from 859 s on, and silences at

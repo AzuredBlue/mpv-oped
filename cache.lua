@@ -17,7 +17,7 @@ local KEEP, KEEP_AUDIO = 120 * 24 * 3600, 3600
 -- Songs kept per show, the most recently used ones.
 local SONGS = 12
 -- First words of the files. A new number makes older entries count as absent.
-local TRACK, SHOW, RESULT = "oped-track-3", "oped-show-4", "oped-result-11"
+local TRACK, SHOW, RESULT = "oped-track-3", "oped-show-4", "oped-result-13"
 
 local folder
 

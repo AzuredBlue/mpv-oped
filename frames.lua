@@ -1,7 +1,11 @@
 -- Finds the cuts in a few seconds of video, for files whose index does not have them.
+--
+-- The first frame after a cut is mostly a whole picture, like those that are there every two
+-- seconds. The file tells that without decoding, but not for every cut.
 
 local mp = require "mp"
 local cache = require "cache"
+local matroska = require "matroska"
 local utils = require "mp.utils"
 
 local M = {}
@@ -13,7 +17,13 @@ local CHANGE, MORE = 2.4, 3
 local REACH = 1.2
 -- Frames before and after it that are compared.
 local AROUND = 6
-local max, min = math.max, math.min
+-- How much the start of a section, or its length, can be off to need no decoding.
+local CLOSE = 0.35
+-- Some encoders add a whole picture this long after a cut, and this long before the next one.
+local AFTER, BEFORE, SAME = 1.001, 1.043, 0.01
+-- How much the distance between two cuts can be off.
+local OFF = 0.06
+local abs, max, min = math.abs, math.max, math.min
 
 -- Plays a part without showing it, and has a filter write the changes to a file.
 local function changes(path, start, length)
@@ -67,8 +77,58 @@ local function find(path, time, out)
     end
 end
 
--- Times of the cuts around both ends of a section.
-function M.cuts(path, section)
+-- The cuts near a time that whole pictures show. `video` is the file.
+local function find_whole(video, time)
+    local reach = REACH + BEFORE + SAME
+    local whole = matroska.whole(video.file, video.info, video.track, max(time - reach, 0), time + reach)
+    local function is_cut(at)
+        for _, other in ipairs(whole) do
+            if abs(at - other - AFTER) < SAME or abs(other - at - BEFORE) < SAME then return false end
+        end
+        for _, entry in ipairs(matroska.entries(video.info, video.track.number)) do
+            if abs(entry.time - at) < SAME then return false end
+        end
+        return true
+    end
+    local out = {}
+    for _, at in ipairs(whole) do
+        if abs(at - time) < REACH and is_cut(at) then out[#out + 1] = at end
+    end
+    return out
+end
+
+local function open(path)
+    local file = io.open(path, "rb")
+    local ok, info = pcall(matroska.open, file)
+    for _, track in ipairs(ok and info and info.tracks or {}) do
+        if track.type == matroska.VIDEO and not track.encoded then return { file = file, info = info, track = track } end
+    end
+    if file then file:close() end
+end
+
+-- Times of the cuts around both ends of a section. `lengths` are the usual ones.
+function M.cuts(path, section, lengths)
+    local usual = false
+    for _, length in ipairs(lengths) do usual = usual or abs(section.stop - section.start - length) < CLOSE end
+    local video = usual and open(path)
+    if video then
+        local ok, starts, stops = pcall(function() return find_whole(video, section.start), find_whole(video, section.stop) end)
+        video.file:close()
+        if ok then
+            if section.start < REACH then table.insert(starts, 1, 0) end
+            local found = {}
+            for _, start in ipairs(starts) do
+                for _, stop in ipairs(stops) do
+                    if abs(start - section.start) < 2 * CLOSE and abs(stop - start - section.stop + section.start) < OFF then
+                        found[#found + 1] = { start, stop }
+                    end
+                end
+            end
+            if #found == 1 then return found[1] end
+            -- An ending often fades out, or the silent credits follow.
+            if #stops == 0 and #starts == 1 and abs(starts[1] - section.start) < CLOSE then return starts end
+        end
+    end
     local out = {}
     find(path, section.start, out)
     find(path, section.stop, out)
