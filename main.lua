@@ -168,21 +168,46 @@ local function name_netflix_intro(list)
     file.missing.op = nil
 end
 
--- Sections that the file itself has marked, and whether an OP or ED is among them.
+-- Many files only number their chapters. One as long as a song is one, as in all of 694
+-- chapters whose names tell. It can also be a prologue at the start of the file, and two
+-- in the same half do not tell which one it is. Then listening decides.
+local function name_songs(list)
+    if file.duration < MIN_DURATION or file.duration > MAX_DURATION then return end
+    local songs = { op = {}, ed = {} }
+    for i, chapter in ipairs(list) do
+        local kind = kind_of(chapter.title)
+        if kind == "op" or kind == "ed" then return end
+        local length = (list[i + 1] and list[i + 1].time or file.duration) - chapter.time
+        if not kind and chapter.time > 1 and length > 89.5 and length < 90.6 then
+            table.insert(songs[chapter.time < file.duration / 2 and "op" or "ed"], chapter)
+        end
+    end
+    for kind, found in pairs(songs) do
+        if #found == 1 then
+            local old = found[1].title or ""
+            found[1].title = TITLE[kind] .. (old ~= "" and " (" .. old .. ")" or "")
+            file.missing[kind] = nil
+            mp.set_property_native("chapter-list", list)
+        end
+    end
+end
+
+-- Sections that the file itself has marked, and whether there is nothing left to find.
 local function named_sections()
     local found, complete = {}, false
     local list = mp.get_property_native("chapter-list") or {}
     name_netflix_intro(list)
+    name_songs(list)
     for i, chapter in ipairs(list) do
         local kind = kind_of(chapter.title)
         if kind then
             local stop = list[i + 1] and list[i + 1].time or file.duration
             found[#found + 1] = { kind = kind, start = chapter.time, stop = stop }
             -- Netflix often marks only its own credits, so the ED is still missing.
-            complete = complete or kind == "ed" or kind == "op" and file.missing.op
+            complete = complete or file.missing[kind]
         end
     end
-    return found, complete
+    return found, complete or not next(file.missing)
 end
 
 -- Adds chapters for a section and keeps those that are already there, except for
@@ -593,7 +618,7 @@ mp.register_event("file-loaded", function()
     end
     update()
     if complete then
-        trace("not listening: the file names its OP or ED")
+        trace("not listening: the chapters mark the OP or ED")
         return
     end
     local path = local_path()

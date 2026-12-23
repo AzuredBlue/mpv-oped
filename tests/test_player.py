@@ -434,6 +434,42 @@ class PlayerTest(unittest.TestCase):
         chapters = player.wait_chapters("Chapter 1", "OP (Chapter 2)", "Episode", "Chapter 3", "ED", "Episode")
         self.assertAlmostEqual(chapters["OP (Chapter 2)1"], 95.5, delta=0.01)
 
+    def test_a_numbered_chapter_as_long_as_a_song_is_one(self):
+        # Alone in its folder, so that listening cannot find anything.
+        folder = os.path.join(self.base, "numbered", "Test Show")
+        os.makedirs(folder)
+        player = self.play(make_episode(folder, 4, [(0, "Chapter 1"), (95.7, "Chapter 2"), (185.7, "Chapter 3"),
+                                                    (290.5, "Chapter 4"), (380.5, "Chapter 5")]))
+        player.wait_chapters("Chapter 1", "OP (Chapter 2)", "Chapter 3", "ED (Chapter 4)", "Chapter 5")
+        for start, stop in ((100, 185.7), (300, 380.5)):
+            player.seek(start)
+            time.sleep(0.3)
+            player.command("keypress", "ENTER")
+            player.wait_time(stop - 0.1, stop + 2)
+        with open(player.log) as log:
+            self.assertNotIn("started a background mpv", log.read())
+
+    def test_the_other_section_is_still_listened_for(self):
+        folder = os.path.join(self.base, "half numbered", "Test Show")
+        os.makedirs(folder)
+        make_episode(folder, 5)
+        player = self.play(make_episode(folder, 4, [(0, "Chapter 1"), (290.5, "Chapter 2"), (380.5, "Chapter 3")]))
+        player.wait_chapters("Chapter 1", "OP", "Episode", "ED (Chapter 2)", "Chapter 3")
+
+    def test_numbered_chapters_that_could_be_something_else(self):
+        for name, seconds, times in (("prologue", DURATION, (0, 90, 200)), ("two", DURATION, (0, 215, 305, 395)),
+                                     ("clip", 200, (0, 20, 110))):
+            with self.subTest(name):
+                folder = os.path.join(self.base, name)
+                os.makedirs(folder)
+                chapters = [(start, f"Chapter {i + 1}") for i, start in enumerate(times)]
+                path = os.path.join(folder, "Test Show - 04.mkv")
+                subprocess.run(["ffmpeg", "-v", "error", "-i", make_episode(folder, 4, chapters), "-t", str(seconds),
+                                "-c", "copy", path], check=True)
+                player = self.play(path)
+                time.sleep(1.5)
+                self.assertEqual(player.chapters(), [(title, start) for start, title in chapters])
+
     def test_template_after_older_episodes_are_deleted(self):
         folder = os.path.join(self.base, "weekly", "Test Show")
         os.makedirs(folder, exist_ok=True)
