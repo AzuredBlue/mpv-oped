@@ -108,30 +108,44 @@ end
 
 -- Times of the cuts around both ends of a section. `lengths` are the usual ones.
 function M.cuts(path, section, lengths)
-    local usual = false
-    for _, length in ipairs(lengths) do usual = usual or abs(section.stop - section.start - length) < CLOSE end
-    local video = usual and open(path)
-    if video then
-        local ok, starts, stops = pcall(function() return find_whole(video, section.start), find_whole(video, section.stop) end)
-        video.file:close()
-        if ok then
-            if section.start < REACH then table.insert(starts, 1, 0) end
-            local found = {}
-            for _, start in ipairs(starts) do
-                for _, stop in ipairs(stops) do
-                    if abs(start - section.start) < 2 * CLOSE and abs(stop - start - section.stop + section.start) < OFF then
-                        found[#found + 1] = { start, stop }
-                    end
+    local usual
+    for _, length in ipairs(lengths) do
+        if abs(section.stop - section.start - length) < CLOSE then usual = length end
+    end
+    -- The only cuts that are the usual length apart, or nil.
+    local function pair(starts, stops)
+        local found
+        for _, start in ipairs(starts) do
+            for _, stop in ipairs(stops) do
+                if abs(start - section.start) < 2 * CLOSE and abs(stop - start - usual) < OFF then
+                    if found then return nil end
+                    found = { start, stop }
                 end
             end
-            if #found == 1 then return found[1] end
+        end
+        return found
+    end
+    local starts, stops = {}, {}
+    local video = usual and open(path)
+    if video then
+        local ok, first, last = pcall(function() return find_whole(video, section.start), find_whole(video, section.stop) end)
+        video.file:close()
+        if ok then
+            starts, stops = first, last
+            if section.start < REACH then table.insert(starts, 1, 0) end
+            local found = pair(starts, stops)
+            if found then return found end
             -- An ending often fades out, or the silent credits follow.
             if #stops == 0 and #starts == 1 and abs(starts[1] - section.start) < CLOSE then return starts end
         end
     end
+    -- If one end has a single cut, decoding the other one is enough when that has its counterpart.
+    local at_stop = #stops ~= 1 and #starts == 1
     local out = {}
-    find(path, section.start, out)
-    find(path, section.stop, out)
+    find(path, at_stop and section.stop or section.start, out)
+    local found = at_stop and pair(starts, out) or #stops == 1 and pair(out, stops)
+    if found then return found end
+    find(path, at_stop and section.start or section.stop, out)
     return out
 end
 

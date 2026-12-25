@@ -532,6 +532,48 @@ function tests.whole_pictures_show_cuts_without_decoding()
     equal(cuts_of("whole.mkv", 12.8, 102.8), "")
 end
 
+function tests.one_end_is_decoded_if_the_other_one_has_a_single_cut()
+    local decoded
+    local function cuts_of(whole, first, last)
+        local pictures = {}
+        for i = 0, 200 do pictures[9 + i / 25], pictures[99 + i / 25] = false, false end
+        for _, time in ipairs(whole) do pictures[time] = true end
+        decoded = {}
+        local command = mp.commandv
+        local set, start, report = mp.set_property, nil, nil
+        -- Reports a cut where the test has one, instead of playing the file.
+        mp.set_property = function(name, value)
+            if name == "start" then start = tonumber(value) end
+            if name == "vf" and value ~= "" then report = value:match("file=(.*)%]$"):gsub("\\", "") end
+        end
+        mp.commandv = function()
+            decoded[#decoded + 1] = start < 50 and "start" or "stop"
+            local file = io.open(report, "w")
+            for i = 0, 59 do
+                local time = math.floor(start * 25 + 0.5) / 25 + i / 25
+                local cut = math.abs(time - (start < 50 and first or last)) < 0.01
+                file:write(("frame pts_time:%.3f\nlavfi.scd.mafd=%d\n"):format(time, cut and 30 or 0))
+            end
+            file:close()
+        end
+        local wait = mp.wait_event
+        mp.wait_event = function() return { event = "end-file" } end
+        local path = matroska("one.mkv", constant(0, 300), nil, nil, nil, pictures)
+        local ok, found = pcall(frames.cuts, path, { start = 12.5, stop = 102.5 }, { 90, 60.05 })
+        mp.set_property, mp.commandv, mp.wait_event = set, command, wait
+        if not ok then error(found) end
+        for i, time in ipairs(found) do found[i] = ("%.1f"):format(time) end
+        return table.concat(found, " ") .. " " .. table.concat(decoded, " ")
+    end
+    equal(cuts_of({ 102.2 }, 12.2, 102.2), "12.2 102.2 start")
+    equal(cuts_of({ 11.8, 102.2 }, 12.2, 102.2), "12.2 102.2 start")
+    -- Too far for a guess without decoding, and only the start tells.
+    equal(cuts_of({ 12.12 }, 12.12, 102.12), "12.1 102.1 stop")
+    -- No counterpart, so both ends count.
+    equal(cuts_of({ 102.2 }, 12.6, 102.2), "12.6 102.2 start stop")
+    equal(cuts_of({}, 12.2, 102.2), "12.2 102.2 start stop")
+end
+
 function tests.sections_end_on_cuts()
     local function snapped(start, stop, ...)
         local cuts = select("#", ...) > 0 and { ... } or { 40.3, 130.2, 200.4, 250.1, 250.7 }

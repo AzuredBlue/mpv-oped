@@ -128,8 +128,11 @@ function M.open(file)
 end
 
 -- The entries of a track in the index: a list of { time =, cluster =, block =, duration = }. All
--- tracks are sorted out at once, as a file can have dozens of subtitles.
+-- tracks are sorted out at once, as a file can have dozens of subtitles, and kept for the next
+-- time that the file is opened.
+local sorted_out = {}
 function M.entries(info, track)
+    info.entries = info.entries or sorted_out[info.index]
     if not info.entries then
         local index, scale, all = info.index, info.scale, {}
         local at, last, time, entry = 1, #info.index, nil, nil
@@ -160,7 +163,7 @@ function M.entries(info, track)
                 at = at + size
             end
         end
-        info.entries = all
+        info.entries, sorted_out[info.index] = all, all
     end
     return info.entries[track] or {}
 end

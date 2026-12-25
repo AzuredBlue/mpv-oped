@@ -142,8 +142,9 @@ That settles most files. For the others, it
 Both ends are placed on the silence around the cuts, or where the two episodes start and
 stop sounding the same, and then on the exact cut. Most files have it in their index. For
 the others, the frames in the file mostly tell it: the first one after a cut is a whole
-picture. If that is not clear, it looks at the two seconds of video around each end
-(`frames.lua`). If the section has a standard length, a cut at one end places both.
+picture. If that only tells one end, it looks at the two seconds of video around the other one
+for the cut that belongs to it, and if there is none, around both (`frames.lua`). If the section
+has a standard length, a cut at one end places both.
 
 When the current episode is done, it stores the songs of it and prepares the next one in the
 same way.

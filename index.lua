@@ -340,12 +340,7 @@ local function extent(a, b, from, shift, first, last)
     return move(from, -1, first), move(from + LENGTH, 1, last), box, (most or -USUAL) / USUAL
 end
 
--- A scene that `path` and `other` both have in the first or last `reach` seconds, false
--- if there is none, or nil if the files do not tell:
--- { start =, stop =, box = where it starts if it has the usual length, shift = how much
---   later it is in the other one, fit = above 0 if that is surely the same scene,
---   length =, other_length = of the files }
-function M.same(path, other, at_end, reach)
+local function find_same(path, other, at_end, reach)
     local a, b = rate_of(path), rate_of(other)
     if not a or not b then return nil end
     local n, x, y = LENGTH, a.root, b.root
@@ -378,6 +373,19 @@ function M.same(path, other, at_end, reach)
     local start, stop, box, fit = extent(a, b, first_a + at, shift, first, last)
     if fit < FIT then return false end
     return { start = start, stop = stop, box = box, shift = shift, fit = fit, length = #a, other_length = #b }
+end
+
+-- A scene that `path` and `other` both have in the first or last `reach` seconds, false
+-- if there is none, or nil if the files do not tell:
+-- { start =, stop =, box = where it starts if it has the usual length, shift = how much
+--   later it is in the other one, fit = above 0 if that is surely the same scene,
+--   length =, other_length = of the files }
+-- Kept, since a search that finds nothing asks for the same files several times.
+local compared = {}
+function M.same(path, other, at_end, reach)
+    local key = table.concat({ path, other, at_end and "end" or "start", reach }, "\0")
+    if compared[key] == nil then compared[key] = find_same(path, other, at_end, reach) end
+    return compared[key]
 end
 
 return M
