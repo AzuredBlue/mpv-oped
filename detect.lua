@@ -687,7 +687,8 @@ local function hear(path, track, from, to, enough, every)
     local before = w and max(w.start - from, 0)
     local after = w and (w.to_end and 0 or max((to or math.huge) - window.stop(w), 0))
     local problem
-    if not w or before + after > window.stop(w) - w.start then
+    -- With something missing on both sides, one long read can be less than two.
+    if not w or before > 0 and after > 0 and before + after > window.stop(w) - w.start then
         if w then from, to = min(from, w.start), to and max(to, window.stop(w)) end
         from = floor(from / ITEM) * ITEM
         w, problem = read_on(path, track, window.new(from), from, to and to - from + 0.1, enough, every)
