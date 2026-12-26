@@ -372,7 +372,7 @@ end
 local function shared(a, b, kind, duration)
     local runs = match.runs(a.items, b.items, floor(SHORTEST / 2 / ITEM))
     for _, run in ipairs(runs) do
-        if run.len * ITEM > LONGEST then return {} end -- the same episode twice
+        if run.len * ITEM > LONGEST then return {}, {} end -- the same episode twice
     end
     local out, covered, open = {}, {}, false
     for _, run in ipairs(runs) do

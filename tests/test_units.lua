@@ -347,6 +347,15 @@ function tests.voices_in_the_other_episode_do_not_cut_an_ending_between_two_sile
     near(found.stop, start + 90, 0.5)
 end
 
+function tests.the_same_episode_twice_has_no_section()
+    detect.setup(nil, "ja")
+    -- All of the sound is the same, not only the song.
+    local path = two_episodes("Twice", 0, function(_, w)
+        w.items = noise(500, #w.items)
+    end)
+    equal(detect.find(path, "ed"), false)
+end
+
 function tests.one_uncertain_match_of_an_unusual_length_is_not_enough()
     detect.setup(nil, "ja")
     -- The other episode has another song after 70 s, and no gap says where this one ends.
