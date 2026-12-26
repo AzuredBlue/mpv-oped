@@ -1236,7 +1236,14 @@ local function search(path, kind, siblings, songs)
     local rules, unlike = KINDS[kind], how
     local candidates = {} -- sections that are not certain yet, with who shares them
     local heard = {} -- what was read of other episodes
-    local usual = {} -- those of which only the usual song was read
+    local usual = {} -- those of which only the usual song was read, or that have the same one
+    -- With the same pictures as an episode that was heard, another one has the same song as well.
+    local function same_song(other)
+        for _, one in ipairs(usual) do
+            if one ~= other and heard[one] and select(2, same_pictures(other, one, kind)) then return true end
+        end
+        return false
+    end
     local covered = {} -- the same music with voices on it, in this or in another episode
     -- How far from the start or the end of the episode those reach.
     local function farthest()
@@ -1292,8 +1299,11 @@ local function search(path, kind, siblings, songs)
             local other = others[i].path
             -- Only those are left to settle, so further episodes are read just that far.
             local extent = i > compared and min(farthest() + STANDARD[1] - SHORTEST + AROUND, reach, rules.windows[NORMAL]) or reach
-            local theirs, list, some, only = compare(mine, other, kind, siblings, extent, duration)
-            heard[other] = theirs
+            local theirs, list, some, only = nil, {}, {}, true
+            if #candidates + #covered > 0 or not same_song(other) then
+                theirs, list, some, only = compare(mine, other, kind, siblings, extent, duration)
+                heard[other] = theirs
+            end
             if only and not usual[other] then usual[other], usual[#usual + 1] = true, other end
             for _, section in ipairs(some) do covered[#covered + 1] = { path = other, section = section } end
             -- An opening can be played as the ending and the other way round.
