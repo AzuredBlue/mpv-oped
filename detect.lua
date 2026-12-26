@@ -367,19 +367,21 @@ end
 -- { section =, shift = how far the other clock is ahead, first =, last = the values
 --   that matched, certain = cut like a TV section, so one other episode is enough,
 --   trimmed = only the part of an ending in which nothing else is heard }
--- and a list of the parts that have something else on top in one of the two.
+-- and a list of the parts that have something else on top in one of the two. The last result is
+-- whether more of `b` has to be read, since something goes on where it was cut off.
 local function shared(a, b, kind, duration)
     local runs = match.runs(a.items, b.items, floor(SHORTEST / 2 / ITEM))
     for _, run in ipairs(runs) do
         if run.len * ITEM > LONGEST then return {} end -- the same episode twice
     end
-    local out, covered = {}, {}
+    local out, covered, open = {}, {}, false
     for _, run in ipairs(runs) do
         run = extend(run, a.items, b.items)
         -- Cut off by the edge of what has been read, not by the episode.
         local function cut(w, first)
             return first < BLOCK and w.start > 0 or first + run.len + BLOCK > #w.items and not w.to_end
         end
+        open = open or cut(b, run.b)
         if not cut(a, run.a) and not cut(b, run.b) then
             local shift = window.time(b, run.b) - window.time(a, run.a)
             local last = run.a + run.len
@@ -416,7 +418,7 @@ local function shared(a, b, kind, duration)
             end
         end
     end
-    return out, covered
+    return out, covered, open
 end
 
 -- Known songs ----------------------------------------------------------------
@@ -620,13 +622,13 @@ local function candidate_for(candidates, section)
 end
 
 -- Adds the song that the two nearest episodes share with each other. They have been
--- read already, and a first episode often goes without the usual opening.
-local function learn(kind, siblings, songs)
-    local first, second = tracks[siblings[1].path] or {}, tracks[siblings[2].path] or {}
-    local a, b = first[KINDS[kind].part], second[KINDS[kind].part]
+-- read already, `heard` has what, and a first episode often goes without the usual opening.
+local function learn(kind, siblings, songs, heard)
+    local a, b = heard[siblings[1].path], heard[siblings[2].path]
     if not a or not b then return end
-    for _, found in ipairs(shared(a, b, kind, first.duration)) do
-        if found.certain and in_place(found.section, kind, first.duration) then
+    local duration = tracks[siblings[1].path].duration
+    for _, found in ipairs(shared(a, b, kind, duration)) do
+        if found.certain and in_place(found.section, kind, duration) then
             M.trace("%s: episodes %g and %g share a song", kind, siblings[1].number, siblings[2].number)
             table.insert(songs, 1, make_song(kind, a, found.section, found))
             return songs[1]
@@ -1093,6 +1095,44 @@ local function search_pictures(path, kind, siblings)
     return section, how
 end
 
+-- Where the files show that an episode has the usual section, or nil: from, to.
+local function usual_place(path, kind, siblings)
+    if not index.duration(path) then return nil end
+    for i = 1, min(NEARLY, #siblings) do
+        if siblings[i].path ~= path then
+            local scene, certain = same_pictures(path, siblings[i].path, kind)
+            if certain then return scene.from, scene.to end
+        end
+    end
+end
+
+-- Compares another episode, and reads its first or last `want` seconds for that. As it only has
+-- one opening or ending, the place of that is enough if the files show it. Returns what was read
+-- and the same as shared().
+local function compare(mine, other, kind, siblings, want, duration)
+    local settled
+    local function enough(w)
+        for _, found in ipairs(shared(mine, w, kind, duration)) do
+            if found.certain and in_place(found.section, kind, duration) then
+                settled = { found }
+                return true
+            end
+        end
+    end
+    local from, to = usual_place(other, kind, siblings)
+    if from then
+        to = to + AROUND < index.duration(other) - REST and to + AROUND or nil
+        local theirs = read_scene(other, kind, max(from - AROUND, 0), to, enough, ASK_EPISODES)
+        if settled then return theirs, settled, {} end
+        local list, covered, open = {}, {}, true
+        if theirs then list, covered, open = shared(mine, theirs, kind, duration) end
+        if not open then return theirs, list, covered end
+    end
+    local theirs = read(other, kind, want, enough, ASK_EPISODES)
+    if settled or not theirs then return theirs, settled or {}, {} end
+    return theirs, shared(mine, theirs, kind, duration)
+end
+
 -- When the sound does not settle it --------------------------------------------
 
 -- A section that only one other episode has and whose ends are not certain. It counts if this
@@ -1189,6 +1229,7 @@ local function search(path, kind, siblings, songs)
     if section ~= nil then return section, how end
     local rules, unlike = KINDS[kind], how
     local candidates = {} -- sections that are not certain yet, with who shares them
+    local heard = {} -- what was read of other episodes
     local covered = {} -- the same music with voices on it, in this or in another episode
     -- How far from the start or the end of the episode those reach.
     local function farthest()
@@ -1244,18 +1285,8 @@ local function search(path, kind, siblings, songs)
             local other = others[i].path
             -- Only those are left to settle, so further episodes are read just that far.
             local extent = i > compared and min(farthest() + STANDARD[1] - SHORTEST + AROUND, reach, rules.windows[NORMAL]) or reach
-            -- Decoding stops early once this other episode settles it.
-            local settled
-            local theirs = read(other, kind, extent, function(w)
-                for _, found in ipairs(shared(mine, w, kind, duration)) do
-                    if found.certain and in_place(found.section, kind, duration) then
-                        settled = { found }
-                        return true
-                    end
-                end
-            end, ASK_EPISODES)
-            local list, some = settled or {}, {}
-            if theirs and not settled then list, some = shared(mine, theirs, kind, duration) end
+            local theirs, list, some = compare(mine, other, kind, siblings, extent, duration)
+            heard[other] = theirs
             for _, section in ipairs(some) do covered[#covered + 1] = { path = other, section = section } end
             -- An opening can be played as the ending and the other way round.
             local opposite = theirs and tracks[other][rules.other]
@@ -1305,7 +1336,7 @@ local function search(path, kind, siblings, songs)
             end
         end
         if last then break end
-        local song = compared >= 2 and learn(kind, siblings, songs)
+        local song = compared >= 2 and learn(kind, siblings, songs, heard)
         hit = song and M.match_song(mine, song, kind, duration)
         if hit then return hit, "template" end
     end
