@@ -1107,8 +1107,8 @@ local function usual_place(path, kind, siblings)
 end
 
 -- Compares another episode, and reads its first or last `want` seconds for that. As it only has
--- one opening or ending, the place of that is enough if the files show it. Returns what was read
--- and the same as shared().
+-- one opening or ending, the place of that is enough if the files show it. Returns what was read,
+-- the same as shared(), and whether it was only that place.
 local function compare(mine, other, kind, siblings, want, duration)
     local settled
     local function enough(w)
@@ -1126,11 +1126,12 @@ local function compare(mine, other, kind, siblings, want, duration)
         if settled then return theirs, settled, {} end
         local list, covered, open = {}, {}, true
         if theirs then list, covered, open = shared(mine, theirs, kind, duration) end
-        if not open then return theirs, list, covered end
+        if not open then return theirs, list, covered, true end
     end
     local theirs = read(other, kind, want, enough, ASK_EPISODES)
     if settled or not theirs then return theirs, settled or {}, {} end
-    return theirs, shared(mine, theirs, kind, duration)
+    local list, covered = shared(mine, theirs, kind, duration)
+    return theirs, list, covered
 end
 
 -- When the sound does not settle it --------------------------------------------
@@ -1230,6 +1231,7 @@ local function search(path, kind, siblings, songs)
     local rules, unlike = KINDS[kind], how
     local candidates = {} -- sections that are not certain yet, with who shares them
     local heard = {} -- what was read of other episodes
+    local usual = {} -- those of which only the usual song was read
     local covered = {} -- the same music with voices on it, in this or in another episode
     -- How far from the start or the end of the episode those reach.
     local function farthest()
@@ -1259,7 +1261,7 @@ local function search(path, kind, siblings, songs)
         -- find. Some neighbour has that not much later than usual, so the wide window of
         -- all of them is not worth reading. The same goes if no file looks alike: of 1650
         -- sections, 4 were outside of the normal window then.
-        local known = false
+        local known = #usual >= EPISODES[NORMAL]
         for _, song in ipairs(songs) do known = known or song.kind == kind end
         local last = stage == #rules.windows or want >= duration / 2
         local reach = min((known or unlike) and rules.windows[NORMAL] * 4 / 3 or want, duration / 2)
@@ -1285,8 +1287,9 @@ local function search(path, kind, siblings, songs)
             local other = others[i].path
             -- Only those are left to settle, so further episodes are read just that far.
             local extent = i > compared and min(farthest() + STANDARD[1] - SHORTEST + AROUND, reach, rules.windows[NORMAL]) or reach
-            local theirs, list, some = compare(mine, other, kind, siblings, extent, duration)
+            local theirs, list, some, only = compare(mine, other, kind, siblings, extent, duration)
             heard[other] = theirs
+            if only and not usual[other] then usual[other], usual[#usual + 1] = true, other end
             for _, section in ipairs(some) do covered[#covered + 1] = { path = other, section = section } end
             -- An opening can be played as the ending and the other way round.
             local opposite = theirs and tracks[other][rules.other]
