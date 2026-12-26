@@ -1098,10 +1098,15 @@ end
 -- Where the files show that an episode has the usual section, or nil: from, to.
 local function usual_place(path, kind, siblings)
     if not index.duration(path) then return nil end
+    local weak = {}
     for i = 1, min(NEARLY, #siblings) do
         if siblings[i].path ~= path then
             local scene, certain = same_pictures(path, siblings[i].path, kind)
             if certain then return scene.from, scene.to end
+            for _, other in ipairs(scene and weak or {}) do
+                if abs(other.first - scene.first) < 8 then return min(other.from, scene.from), max(other.to, scene.to) end
+            end
+            weak[#weak + 1] = scene
         end
     end
 end
