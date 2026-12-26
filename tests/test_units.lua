@@ -369,8 +369,8 @@ local function element(id, content) return id .. "\1" .. number(#content, 7) .. 
 -- A Matroska file without content whose index has a keyframe every second. `sizes` are the
 -- bytes between them. `moved` has other times for some of them. `lines` are subtitles:
 -- { start, length, style, text }, and `codec` is what they are stored as. `pictures` are the
--- times of the frames in the file, with true for whole pictures.
-local function matroska(name, sizes, moved, lines, codec, pictures)
+-- times of the frames in the file, with true for whole pictures. `duration` is a whole number.
+local function matroska(name, sizes, moved, lines, codec, pictures, duration)
     local cues, position = {}, 0
     -- One cluster with all the lines, at the very start.
     local cluster = ""
@@ -398,6 +398,12 @@ local function matroska(name, sizes, moved, lines, codec, pictures)
     local tracks = element("\22\84\174\107", element("\174", element("\215", "\1") .. element("\131", "\1")
         .. element("\134", "V_MPEG4/ISO/AVC"))
         .. element("\174", element("\215", "\2") .. element("\131", "\17") .. element("\134", codec or "S_TEXT/ASS")))
+    if duration then
+        -- In milliseconds, as a number of 4 bytes with a fraction.
+        local power = math.floor(math.log(duration * 1000) / math.log(2))
+        local bits = (power + 127 + duration * 1000 / 2 ^ power - 1) * 2 ^ 23
+        tracks = element("\21\73\169\102", element("\68\137", number(math.floor(bits), 4))) .. tracks
+    end
     local function seek_head(place)
         return element("\17\77\155\116", element("\77\187",
             element("\83\171", "\28\83\187\107") .. element("\83\172", number(place, 4))))
@@ -707,6 +713,48 @@ function tests.the_same_picture_is_enough_if_every_episode_has_its_own_song()
     path = own_song("Talk - 01.mkv", with_scene(1), dialogue(0, 0))
     own_song("Talk - 02.mkv", with_scene(3))
     equal(detect.find(path, "ed"), false)
+end
+
+function tests.other_episodes_are_read_only_where_they_have_the_usual_song()
+    detect.setup(nil, "ja")
+    -- Three episodes, the last two with the same pictures and song at 859 s. Only what is from
+    -- 845 s on is known of those. Returns the result, and how often more of them was read.
+    local function search(name, same)
+        local first
+        for n = 1, 3 do
+            local path = matroska(("%s - %02d.mkv"):format(name, n), n == 1 and story(31, 999) or with_scene(30 + 2 * n),
+                nil, nil, nil, nil, 999)
+            local count = 2500 + STORY + LONG + STORY
+            local items, music = noise(300 + n, count), noise(400, count)
+            local from, last = 2500 + STORY - (n == 1 and same or 0), 2500 + STORY + LONG
+            if n == 1 and same == 0 then from = last end
+            for i = from + 1, last do items[i] = music[i] end
+            local w = { start = 500, to_end = true, items = items, loud = joined(levels(300 + n, count), levels(60, 9)) }
+            local duration = window.stop(w)
+            if n > 1 then
+                -- What is the same before the song is cut off at the start of this.
+                for i = 2500, from do items[i] = same > 0 and music[i] or items[i] end
+                local cut = math.floor((845 - 500) / window.ITEM)
+                w = { start = 500 + cut * window.ITEM, to_end = true, items = { unpack(items, cut + 1) },
+                    loud = { unpack(w.loud, cut * window.LOUD_PER_ITEM + 1) } }
+            end
+            cache.save_track(cache.key(path, "ja"), { duration = duration, tail = w })
+            first = first or path
+        end
+        local decode, count = require "decode", 0
+        local real = decode.decode
+        decode.decode = function() count = count + 1 return nil, "not there" end
+        local ok, found = pcall(detect.find, first, "ed")
+        decode.decode = real
+        if not ok then error(found) end
+        return found, count
+    end
+    local found, count = search("Elsewhere", 0)
+    equal(found, false)
+    equal(count, 0, "parts read")
+    -- The song goes on where that was cut off, so that is not enough.
+    found, count = search("Longer", 300)
+    equal(count > 0, true, "more was read")
 end
 
 function tests.one_episode_is_enough_if_its_subtitles_show_that_nobody_talks()
