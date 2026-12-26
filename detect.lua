@@ -984,11 +984,27 @@ local function same_sound(path, other, kind, scene)
     end
 end
 
+-- The scene of an opening or ending that two files have by their index, and whether that is
+-- certain. Nil if they do not show one.
+local function same_pictures(path, other, kind)
+    local at_end, windows, usual = KINDS[kind].part == "tail", KINDS[kind].windows, STANDARD[1]
+    local scene = index.shared(path, other, at_end, windows[#windows])
+    -- An ending can have too few cuts, while another episode has more of the same.
+    local certain = scene ~= false
+    if not scene then
+        local alike = index.same(path, other, at_end, windows[#windows])
+        scene = alike and alike.fit > (certain and 0 or CLEARLY)
+            and { first = alike.box, last = alike.box + usual, shift = alike.shift, fit = alike.fit,
+                from = min(alike.start, alike.stop - usual), to = max(alike.stop, alike.start + usual) }
+    end
+    if not scene or not in_place({ start = scene.first, stop = scene.last }, kind, index.duration(path)) then return nil end
+    return scene, certain and (scene.count or scene.fit > CLEARLY)
+end
+
 -- The quickest way: the index of the files shows that another episode has the same pictures,
 -- often with the exact cuts at both ends. Else the sound there tells where they are. Returns
 -- the same as search(), or nil if that does not settle it, and then who has the same cuts.
 local function search_pictures(path, kind, siblings)
-    local at_end, windows = KINDS[kind].part == "tail", KINDS[kind].windows
     local duration = index.duration(path)
     if not duration then return nil end
     local usual = STANDARD[1]
@@ -1065,18 +1081,8 @@ local function search_pictures(path, kind, siblings)
     end
     local best, with
     for i = 1, min(NEARLY, #siblings) do
-        local other = siblings[i].path
-        local scene = index.shared(path, other, at_end, windows[#windows])
-        -- An ending can have too few cuts, while another episode has more of the same.
-        local certain = scene ~= false
-        if not scene then
-            local alike = index.same(path, other, at_end, windows[#windows])
-            scene = alike and alike.fit > (certain and 0 or CLEARLY)
-                and { first = alike.box, last = alike.box + usual, shift = alike.shift, fit = alike.fit,
-                    from = min(alike.start, alike.stop - usual), to = max(alike.stop, alike.start + usual) }
-        end
-        if scene and in_place({ start = scene.first, stop = scene.last }, kind, duration) then
-            certain = certain and (scene.count or scene.fit > CLEARLY)
+        local scene, certain = same_pictures(path, siblings[i].path, kind)
+        if scene then
             if certain or not best or scene.fit > best.fit then best, with = scene, siblings[i] end
             if certain then break end
         end
