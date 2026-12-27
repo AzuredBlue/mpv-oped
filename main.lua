@@ -252,7 +252,7 @@ end
 
 local overlay = mp.create_osd_overlay("ass-events")
 overlay.z = 100
-local button = { shown = false, opacity = 0, hover = false, moved = false, pressed = false }
+local button = { shown = false, opacity = 0, hover = false, pressed = false }
 
 local function measure(text, w, h)
     local probe = mp.create_osd_overlay("ass-events")
@@ -460,32 +460,33 @@ local function set_shown(shown)
 end
 
 hide_timer = mp.add_timeout(o.button_time, function()
-    -- A cursor on its way to a click keeps the button, one that lies there does not.
-    if button.hover and button.moved then
-        button.moved = false
-        hide_timer:resume()
-    else
-        trace("button hidden")
-        set_shown(false)
-    end
+    trace("button hidden")
+    set_shown(false)
 end)
 hide_timer:kill()
+
+-- Shows the button for the full time from now on.
+local function show_button()
+    hide_timer:kill()
+    hide_timer:resume()
+    set_shown(true)
+end
 
 local mouse
 local function on_mouse(_, pos)
     if not pos then return end
-    button.moved = button.moved or pos.x ~= mouse.x or pos.y ~= mouse.y
+    -- Like the controls of a streaming service: every move shows the button and
+    -- starts its time again, a cursor that lies still lets it hide, even on the button.
+    local moved = pos.x ~= mouse.x or pos.y ~= mouse.y
     mouse = pos
+    if moved and pos.hover then show_button() end
     set_hover(over_button(pos))
 end
 
 -- Pausing shows the button again for the same time.
 local function on_pause(_, paused)
     if paused and not mp.get_property_native("eof-reached") then -- keep-open pauses at the end
-        hide_timer:kill()
-        hide_timer:resume()
-        button.moved = false
-        set_shown(true)
+        show_button()
         set_hover(over_button(mouse)) -- the cursor may already be there
     end
 end
@@ -536,12 +537,10 @@ local function enter(section)
     if o.skip_key ~= "" then mp.add_key_binding(o.skip_key, "oped-skip-key", skip) end
     if o.button then
         mouse = mp.get_property_native("mouse-pos") or {}
-        button.moved = false
         mp.observe_property("osd-dimensions", "native", on_resize)
         mp.observe_property("user-data/osc/margins", "native", on_resize)
         mp.observe_property("mouse-pos", "native", on_mouse)
-        set_shown(true)
-        hide_timer:resume()
+        show_button()
         mp.observe_property("pause", "bool", on_pause)
     end
 end

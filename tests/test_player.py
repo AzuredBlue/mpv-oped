@@ -234,22 +234,47 @@ class PlayerTest(unittest.TestCase):
         self.click(player, 1190, 666)  # the button is gone
         player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 3)
 
-    def test_button_only_shows_for_the_first_seconds(self):
+    def test_moving_the_mouse_keeps_and_shows_the_button(self):
         player = self.play("--script-opts=mpv-oped-button_time=1", self.files[4])
         player.wait_chapters("OP", "Episode", "ED", "Episode")
         player.command("mouse", 300, 300)
         player.seek(100)
-        time.sleep(0.4)
+        time.sleep(0.6)
         self.assertTrue(self.button_drawn(player))
-        player.command("mouse", 1190, 666)  # on its way to a click
-        time.sleep(1.1)
+        player.command("mouse", 1190, 666)  # onto the button: the full time starts again
+        time.sleep(0.7)
         self.assertTrue(self.button_drawn(player))
-        time.sleep(1.5)  # but the cursor stays there
+        player.command("mouse", 1180, 662)  # and with every move on it
+        time.sleep(0.7)
+        self.assertTrue(self.button_drawn(player))
+        time.sleep(0.9)  # but the cursor stays there
         self.assertFalse(self.button_drawn(player))
-        # Hidden: moving the mouse does not bring it back, and nothing is clickable.
-        self.click(player, 1180, 662)
+        # Hidden: a click without a move is not for the button.
+        player.command("keydown", "MBTN_LEFT")
+        player.command("keyup", "MBTN_LEFT")
         player.wait("the other script to get the click", lambda: player.get("user-data/clicks") == 1)
+        self.assertFalse(self.button_drawn(player))
+        player.command("mouse", 400, 300)  # moving anywhere brings it back
         time.sleep(0.4)
+        self.assertTrue(self.button_drawn(player))
+        time.sleep(1.2)
+        self.assertFalse(self.button_drawn(player))
+        player.command("mouse", 1190, 666)  # straight onto its place too
+        time.sleep(0.4)
+        self.assertTrue(self.button_drawn(player))
+        player.command("keydown", "MBTN_LEFT")
+        player.command("keyup", "MBTN_LEFT")
+        player.wait_time(185, 188)
+        player.command("mouse", 400, 300)  # outside the section it stays away
+        time.sleep(0.4)
+        self.assertFalse(self.button_drawn(player))
+
+    def test_skip_key_works_while_the_button_is_hidden(self):
+        player = self.play("--script-opts=mpv-oped-button_time=1", self.files[4])
+        player.wait_chapters("OP", "Episode", "ED", "Episode")
+        player.command("mouse", 300, 300)
+        player.seek(100)
+        time.sleep(1.8)
         self.assertFalse(self.button_drawn(player))
         player.command("keypress", "ENTER")
         player.wait_time(185, 188)
