@@ -184,6 +184,27 @@ class PlayerTest(unittest.TestCase):
                         self.assertAlmostEqual(found["start"], truth, delta=0.5)
                         self.assertAlmostEqual(found["stop"], truth + 90, delta=0.5)
 
+    def test_mp4_and_matroska_siblings(self):
+        folder = tempfile.mkdtemp(dir=self.base)
+        shutil.copy(self.files[3], folder)
+        path = os.path.join(folder, "Test Show - 04.mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-i", self.files[4], "-c:v", "copy", "-c:a", "aac", path],
+                       check=True)
+        for kind, start in (("op", 95.7), ("ed", 290.5)):
+            section = self.work(kind, path)[kind]
+            self.assertAlmostEqual(section["start"], start, delta=0.5)
+            self.assertAlmostEqual(section["stop"], start + 90, delta=0.5)
+
+    def test_corrupt_file_replaced_after_failure(self):
+        folder = tempfile.mkdtemp(dir=self.base)
+        shutil.copy(self.files[3], folder)
+        path = os.path.join(folder, "Test Show - 04.mkv")
+        with open(path, "wb") as file:
+            file.write(b"\x1aE\xdf\xa3\xff")
+        self.assertIn("error", self.work("op", path))
+        shutil.copy(self.files[4], path)
+        self.assertAlmostEqual(self.work("op", path)["op"]["start"], 95.7, delta=0.5)
+
     def test_audio_that_starts_late(self):
         folder = os.path.join(self.config, "Test Show")
         os.mkdir(folder)
@@ -344,10 +365,17 @@ class PlayerTest(unittest.TestCase):
     def test_skip_key_only_in_sections(self):
         player = self.play(self.files[4], self.files[5])
         player.wait_chapters("OP", "Episode", "ED", "Episode")
+        def bound():
+            return any("oped-skip-key" in b["cmd"] and b["key"] == "ENTER"
+                       for b in player.get("input-bindings"))
+
         player.seek(100)
-        time.sleep(0.2)
+        player.wait("the skip binding", bound, 2)
         player.command("keypress", "ENTER")
         player.wait_time(185, 188)
+        # Seeking publishes time-pos before the chapter observer has
+        # necessarily returned Enter to mpv.
+        player.wait("Enter to be released", lambda: not bound(), 2)
         self.assertEqual(player.get("playlist-pos"), 0)
         player.command("keypress", "ENTER")  # mpv's own binding: next file
         player.wait("the next file", lambda: player.get("playlist-pos") == 1)
