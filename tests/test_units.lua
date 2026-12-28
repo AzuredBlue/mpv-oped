@@ -378,6 +378,20 @@ function tests.voices_in_the_other_episode_do_not_cut_an_ending_between_two_sile
     near(found.stop, start + 90, 0.5)
 end
 
+function tests.the_opening_after_a_cold_open_can_be_the_premiere_ending()
+    detect.setup(nil, "ja")
+    local path, start = two_episodes("Premiere", 0)
+    local key = cache.key(cache.path("Premiere - 02.mkv"), "ja")
+    local track = cache.track(key)
+    track.head = track.tail
+    track.head.start, track.head.to_end = 10, false
+    track.tail = { start = 500, items = noise(140, #track.head.items), loud = track.head.loud, to_end = true }
+    cache.save_track(key, track)
+    local found = detect.find(path, "ed")
+    near(found.start, start, 0.5)
+    near(found.stop, start + 90, 0.5)
+end
+
 function tests.the_same_episode_twice_has_no_section()
     detect.setup(nil, "ja")
     -- All of the sound is the same, not only the song.
@@ -809,6 +823,27 @@ function tests.other_episodes_are_read_only_where_they_have_the_usual_song()
     -- The song goes on where that was cut off, so that is not enough.
     found, count = search("Longer", 300)
     equal(count > 0, true, "more was read")
+end
+
+function tests.an_opening_cut_short_at_the_file_start_needs_a_silent_cut()
+    detect.setup(nil, "ja")
+    local function find(name, cut, quiet, lines)
+        local moved = { [90] = cut }
+        for i = 10, 990, 10 do if i ~= 90 then moved[i] = i + 0.3 end end
+        local path = matroska(name .. " - 01.mkv", constant(100000, 1000), moved, lines)
+        local w = { start = 0, items = noise(7, 3000), loud = constant(60, 15000) }
+        w.loud[1] = 0
+        if quiet then
+            local at = math.floor(89.7 / window.LOUD_STEP)
+            for i = at - 5, at do w.loud[i] = 0 end
+        end
+        cache.save_track(cache.key(path, "ja"), { duration = 1000, head = w })
+        return detect.find(path, "op")
+    end
+    near(find("Short", 89.7, true, dialogue(0, 90)).stop, 89.7, 0.001)
+    equal(find("Uncut", 90, true, dialogue(0, 90)), false)
+    equal(find("Loud", 89.7, false, dialogue(0, 90)), false)
+    equal(find("Prologue", 89.7, true, dialogue(0, 0)), false)
 end
 
 function tests.one_episode_is_enough_if_its_subtitles_show_that_nobody_talks()

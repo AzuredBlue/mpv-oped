@@ -199,7 +199,7 @@ function M.place(kind, run, duration, loudness, edges)
 end
 
 -- Sections of the usual length between two silences of one episode, with sound in between.
-local function between_silences(w, kind, duration)
+local function between_silences(w, kind, duration, path)
     local loud, silent, out = w.loud, { [0] = 0 }, {}
     for i, level in ipairs(loud) do silent[i] = silent[i - 1] + (level <= SILENT and 1 or 0) end
     local edge, usual = floor(1 / LOUD_STEP), STANDARD[1]
@@ -218,6 +218,19 @@ local function between_silences(w, kind, duration)
                 -- The silence belongs to what is before it, so its last value counts.
                 local same = #out > 0 and start - out[#out].start < 1.5
                 out[same and #out or #out + 1] = section
+            end
+        end
+    end
+    -- An opening at the start can lose a few frames when the file is cut.
+    -- Require a real cut with silence just before it, and keep that exact
+    -- frame rather than counting a full song into the first scene.
+    if #out == 0 and kind == "op" and w.start == 0 and loud[1] and loud[1] <= SILENT then
+        for _, cut in ipairs(index.cuts(path) or {}) do
+            if cut > usual then break end
+            local at = floor(cut / LOUD_STEP)
+            if cut >= usual - BESIDE and loud[at] and loud[at] <= SILENT
+                and (silent[at - edge] - silent[edge]) * LOUD_STEP <= PAUSES then
+                out[#out + 1] = { start = 0, stop = cut, exact = true }
             end
         end
     end
@@ -507,7 +520,10 @@ local function read_on(path, track, w, from, seconds, enough, every)
 end
 
 local function read_head(path, track, want, enough, every)
+    -- A scene saved for comparison with an ending can miss the cold open.
+    -- Only a window from zero is a prefix we can resume here.
     local w = track.head
+    if w and w.start > 0 then w = nil end
     if w and (enough(w, track.duration, 0) or window.stop(w) >= want - 1 or w.to_end) then return w end
     w = w or window.new(0)
     local from = window.resume(w)
@@ -722,9 +738,9 @@ local function read_scene(path, kind, from, to, enough, every)
         return w
     end
     local read = hear(path, track, from, to, enough, every)
-    -- They can be read on from there.
-    if read and (part == "tail" or read.start == 0)
-        and (not w or read.start <= w.start and window.stop(read) >= window.stop(w)) then
+    -- Keep openings after a cold open too. A premiere can play the usual
+    -- opening as its ending, and the ED worker can reuse this comparison.
+    if read and (not w or read.start <= w.start and window.stop(read) >= window.stop(w)) then
         track[part] = read
         cache.save_track(key, track)
     end
@@ -1168,7 +1184,7 @@ end
 local function without_the_sound(path, kind, siblings, candidates, covered)
     local track, rules = tracks[path], KINDS[kind]
     local w = track[rules.part]
-    local exact = between_silences(w, kind, track.duration)
+    local exact = between_silences(w, kind, track.duration, path)
     local function look_alike(other)
         return index.same(path, other, rules.part == "tail", rules.windows[#rules.windows])
     end
@@ -1237,7 +1253,7 @@ local function search(path, kind, siblings, songs)
         end
         siblings, how = first, nil
     end
-    if not saved then section, how = search_scenes(path, kind, siblings, songs) end
+    if not saved or kind == "op" and saved.start > 0 then section, how = search_scenes(path, kind, siblings, songs) end
     if section ~= nil then return section, how end
     local rules, unlike = KINDS[kind], how
     local candidates = {} -- sections that are not certain yet, with who shares them
@@ -1314,7 +1330,15 @@ local function search(path, kind, siblings, songs)
             for _, section in ipairs(some) do covered[#covered + 1] = { path = other, section = section } end
             -- An opening can be played as the ending and the other way round.
             local opposite = theirs and tracks[other][rules.other]
-            if #list == 0 and opposite then list = shared(mine, opposite, kind, duration) end
+            if #list == 0 and opposite then
+                list = shared(mine, opposite, kind, duration)
+                -- A short excerpt of the opening could be an insert song.
+                if kind == "ed" and opposite.start > 0 then
+                    for j = #list, 1, -1 do
+                        if not list[j].certain then table.remove(list, j) end
+                    end
+                end
+            end
             M.trace("%s: compared with episode %g, %d shared parts", kind, others[i].number, #list)
             for _, found in ipairs(list) do
                 M.trace("%s:   %.2f to %.2f s, %s%s", kind, found.section.start, found.section.stop,

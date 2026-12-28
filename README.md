@@ -131,7 +131,9 @@ That settles most files. For the others, it
 3. compares it with the openings and endings already known for this show, while
    still decoding, and stops at the first hit (`detect.lua`, `match.lua`);
 4. otherwise compares it with the nearest episodes. If their files show where they have the
-   opening or ending, only that part of them is read. A match of a standard length
+   opening or ending, only that part of them is read. The ending search
+   can reuse an opening heard after a cold open, for example when a premiere
+   plays the opening at the end. A match of a standard length
    (90 or 60 seconds) between two cuts is accepted at once. Anything else needs a
    second episode that agrees, and up to ten are asked if the first ones only have
    part of the song or talk over it, unless the usual song of the show is known;
