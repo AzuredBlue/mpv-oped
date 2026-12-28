@@ -369,8 +369,8 @@ end
 --   trimmed = only the part of an ending in which nothing else is heard }
 -- and a list of the parts that have something else on top in one of the two. The last result is
 -- whether more of `b` has to be read, since something goes on where it was cut off.
-local function shared(a, b, kind, duration)
-    local runs = match.runs(a.items, b.items, floor(SHORTEST / 2 / ITEM))
+local function shared(a, b, kind, duration, probes)
+    local runs = match.runs(a.items, b.items, floor(SHORTEST / 2 / ITEM), nil, probes)
     for _, run in ipairs(runs) do
         if run.len * ITEM > LONGEST then return {}, {} end -- the same episode twice
     end
@@ -832,6 +832,10 @@ local function search_scenes(path, kind, siblings, songs)
     for i, sibling in ipairs(siblings) do
         if i > HINTS or listened == LISTEN then break end
         local scene = index.same(path, sibling.path, rules.part == "tail", rules.windows[#rules.windows])
+        -- Short episodes can have the ending inside the opening search
+        -- window (or vice versa). Do not decode a scene in the wrong half.
+        local duration = index.duration(path)
+        if scene and duration and not in_place(scene, kind, duration) then scene = false end
         if scene and (i <= NEARLY or scene.fit > 0) then
             later[#later + 1] = { sibling = sibling, scene = scene }
         else
@@ -1115,9 +1119,13 @@ end
 -- one opening or ending, the place of that is enough if the files show it. Returns what was read,
 -- the same as shared(), and whether it was only that place.
 local function compare(mine, other, kind, siblings, want, duration)
-    local settled
-    local function enough(w)
-        for _, found in ipairs(shared(mine, w, kind, duration)) do
+    -- Each successful read calls enough on its final window, including
+    -- cached and widened windows. Keep that comparison for the caller.
+    local settled, probes, list, covered, open
+    local function enough(w, _, checked)
+        if checked == 0 then probes = {} end
+        list, covered, open = shared(mine, w, kind, duration, probes)
+        for _, found in ipairs(list) do
             if found.certain and in_place(found.section, kind, duration) then
                 settled = { found }
                 return true
@@ -1129,13 +1137,10 @@ local function compare(mine, other, kind, siblings, want, duration)
         to = to + AROUND < index.duration(other) - REST and to + AROUND or nil
         local theirs = read_scene(other, kind, max(from - AROUND, 0), to, enough, ASK_EPISODES)
         if settled then return theirs, settled, {} end
-        local list, covered, open = {}, {}, true
-        if theirs then list, covered, open = shared(mine, theirs, kind, duration) end
-        if not open then return theirs, list, covered, true end
+        if theirs and not open then return theirs, list, covered, true end
     end
     local theirs = read(other, kind, want, enough, ASK_EPISODES)
     if settled or not theirs then return theirs, settled or {}, {} end
-    local list, covered = shared(mine, theirs, kind, duration)
     return theirs, list, covered
 end
 

@@ -80,7 +80,9 @@ local function run(path, pick, by_id, start, length, sink, demuxer)
             break
         else
             if file then file:seek("cur", 0) end -- allows reading on after the end
-            local event = mp.wait_event(0.005)
+            -- PCM writes do not wake the event loop. Short samples can be
+            -- ready in a millisecond, especially when testing several cuts.
+            local event = mp.wait_event(meta and not stopped and 0.001 or 0.005)
             if event.event == "hook" then
                 -- The file is open, but nothing has been decoded yet. Tracks and seeks
                 -- can start late. Silence in front of them keeps the times right.

@@ -40,8 +40,8 @@ local function errors(a, i, b, j, count)
 end
 M.errors = errors
 
-local function probe(a, i, b, j, length)
-    for at = 0, length - PROBE, STRIDE do
+local function probe(a, i, b, j, length, start)
+    for at = start, length - PROBE, STRIDE do
         -- Half a probe settles most of them.
         local sum = errors(a, i + at, b, j + at, PROBE / 2)
         if sum <= PROBE_MAX then
@@ -78,18 +78,27 @@ end
 -- All shared stretches of at least `least` values, best first: { a =, b =, len =,
 -- score = }. Those overlapping a better one in `a` are left out. With `from`, only
 -- the part of `a` after that offset is compared.
-function M.runs(a, b, least, from)
+function M.runs(a, b, least, from, probes)
     least = max(least or 0, MIN_ITEMS)
     from = from or 0
     local n, m = #a - from, #b
     if n < least or m < least then return {} end
     local found = {}
+    -- While b grows, a rejected alignment only needs its new probes.
+    -- The starting offsets are independent of m. An alignment that was
+    -- too short to test last time still needs every probe.
+    local checked = probes and probes.checked or 0
     for shift = 0, n - least + m - least do
         -- Walk from "a late in b" to "b late in a".
         local i, j = max(n - least - shift, 0), max(shift - (n - least), 0)
         local length = min(n - i, m - j)
-        if probe(a, from + i, b, j, length) then score(a, from + i, b, j, length, least, found) end
+        local start = checked - j >= least and (math.floor((checked - j - PROBE) / STRIDE) + 1) * STRIDE or 0
+        if probes and probes[shift] or probe(a, from + i, b, j, length, start) then
+            if probes then probes[shift] = true end
+            score(a, from + i, b, j, length, least, found)
+        end
     end
+    if probes then probes.checked = m end
     table.sort(found, function(x, y)
         if x.score ~= y.score then return x.score > y.score end
         return x.a < y.a

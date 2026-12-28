@@ -89,6 +89,24 @@ function tests.finds_shared_audio_despite_bit_errors()
     equal(found[1].b - found[1].a, 400, "shift")
 end
 
+function tests.incremental_probes_find_the_same_runs_as_a_fresh_search()
+    local song = noise(9, 500)
+    local a = joined(noise(1, 150), song, noise(2, 410), song)
+    local b = joined(noise(3, 380), song, noise(4, 500), song)
+    local prefix, probes = {}, {}
+    for i, item in ipairs(b) do
+        prefix[i] = item
+        if i % 73 == 0 or i == #b then
+            local fresh = match.runs(a, prefix, 200)
+            local more = match.runs(a, prefix, 200, nil, probes)
+            equal(#fresh, #more)
+            for k, run in ipairs(fresh) do
+                for field, value in pairs(run) do equal(more[k][field], value, field) end
+            end
+        end
+    end
+end
+
 function tests.speech_over_the_music_does_not_split_a_run()
     local song = noise(3, 700)
     local covered = joined(song)
