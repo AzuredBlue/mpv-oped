@@ -475,6 +475,19 @@ class PlayerTest(unittest.TestCase):
         with open(player.log) as log:
             self.assertNotIn("started a background mpv", log.read())
 
+    def test_named_story_chapters_are_not_songs_by_duration(self):
+        folder = tempfile.mkdtemp(dir=self.base)
+        chapters = [(0, "Start"), (4, "Recap"), (94, "Part A"), (215, "Part B"), (305, "Finale")]
+        path = make_episode(folder, 4, chapters)
+        player = self.play("--script-opts=mpv-oped-auto_skip_op=yes,mpv-oped-auto_skip_ed=yes", path)
+        player.wait_time(0.1, 3)
+        for start in (10, 220):
+            player.command("seek", start, "absolute+exact")
+            player.wait("seek into the story", lambda: (player.get("time-pos") or 0) >= start)
+            time.sleep(0.4)
+            self.assertLess(player.get("time-pos"), start + 3)
+        self.assertEqual(player.chapters(), [(title, start) for start, title in chapters])
+
     def test_the_other_section_is_still_listened_for(self):
         folder = os.path.join(self.base, "half numbered", "Test Show")
         os.makedirs(folder)

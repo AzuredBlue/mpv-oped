@@ -185,9 +185,13 @@ local function name_songs(list)
     for kind, found in pairs(songs) do
         if #found == 1 then
             local old = found[1].title or ""
-            found[1].title = TITLE[kind] .. (old ~= "" and " (" .. old .. ")" or "")
-            file.missing[kind] = nil
-            mp.set_property_native("chapter-list", list)
+            -- A recap or a named story scene can also last exactly 90 seconds.
+            local title = old:lower():match("^%s*(.-)%s*$")
+            if title == "" or title:match("^%d+$") or title:match("^chapter%s*#?%d+$") then
+                found[1].title = TITLE[kind] .. (old ~= "" and " (" .. old .. ")" or "")
+                file.missing[kind] = nil
+                mp.set_property_native("chapter-list", list)
+            end
         end
     end
 end

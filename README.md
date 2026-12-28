@@ -67,9 +67,9 @@ without a click.
 
 - **Named chapters**: the button uses them. If the OP or ED is among them, nothing
   is analysed.
-- **Numbered chapters** (`Chapter 01`, `Chapter 02`): one that is 90 seconds long is the
-  opening or ending, and needs no listening. If it starts with the file or there are two in
-  the same half, the script listens as usual.
+- **Numbered or untitled chapters** such as `Chapter 01` or `02` can mark a song by
+  lasting 90 seconds. If the chapter starts with the file, has a descriptive title
+  such as `Recap`, or there are two candidates in the same half, the script listens as usual.
 - **Netflix chapters** (`Scene 1`, `Intro`, `Scene 3`, `Credits`): `Intro` is the
   opening there if it is as long as one. The ending is still looked for, because
   `Credits` is not always in the right place.
