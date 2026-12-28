@@ -64,10 +64,13 @@ local function write(name, data)
     local temporary = path .. ".tmp" .. utils.getpid()
     local file = io.open(temporary, "wb")
     if not file then return end
-    file:write(data)
-    file:close()
+    local written = file:write(data)
+    if not file:close() or not written then
+        os.remove(temporary)
+        return
+    end
     if not os.rename(temporary, path) then
-        os.remove(path) -- Windows does not replace files
+        if mp.get_property("platform") == "windows" then os.remove(path) end
         if not os.rename(temporary, path) then os.remove(temporary) end
     end
 end
@@ -111,17 +114,26 @@ function M.key(path, language, id)
     return M.hash(table.concat({ name, info.size, info.mtime, language, id or 0 }, "|"))
 end
 
+-- Check numbers before using them as times, offsets or loop bounds.
+local function seconds(text)
+    local n = tonumber(text)
+    if n and n >= 0 and n < math.huge then return n end
+end
+
 -- Everything known about one audio track: { duration =, head =, tail = }.
 function M.track(key)
     local data = read(key .. ".fp")
     local magic, duration, at = (data or ""):match("^(%S+) (%S+)\n()")
     if magic ~= TRACK then return nil end
-    local track = { duration = tonumber(duration) }
+    local track = { duration = seconds(duration) }
+    if not track.duration or track.duration == 0 then return nil end
     while at <= #data do
         local name, start, items, loud, to_end, body = data:match("^(%a+) (%S+) (%d+) (%d+) (%d)\n()", at)
         items, loud = tonumber(items), tonumber(loud)
-        if not name or body + items * 4 + loud - 1 > #data then return nil end
-        local window = { start = tonumber(start), to_end = to_end == "1" }
+        start = seconds(start)
+        if not start or start > track.duration or (name ~= "head" and name ~= "tail") or track[name]
+            or body + items * 4 + loud - 1 > #data then return nil end
+        local window = { start = start, to_end = to_end == "1" }
         window.items, at = unpack_items(data, body, items)
         window.loud, at = unpack_bytes(data, at, loud)
         track[name] = window
@@ -147,9 +159,14 @@ end
 function M.outcome(key, kind, evidence)
     local magic, text = (read(key .. "." .. kind) or ""):match("^(%S+) (.*)\n")
     if magic ~= RESULT then return nil end
-    local start, stop = text:match("^found (%S+) (%S+)")
-    if start then return { start = tonumber(start), stop = tonumber(stop) } end
-    if text == "nothing " .. evidence then return false end
+    local start, stop = text:match("^found (%S+) (%S+)$")
+    if start then
+        start, stop = seconds(start), seconds(stop)
+        if start and stop and start < stop then return { start = start, stop = stop } end
+    elseif text:match("^nothing ") then
+        if type(evidence) == "function" then evidence = evidence() end
+        if text == "nothing " .. evidence then return false end
+    end
 end
 
 function M.save_outcome(key, kind, evidence, section)
@@ -163,7 +180,8 @@ local function show_name(show, language) return M.hash(show .. "|" .. language) 
 -- { kind = what it was found as (it can still turn up as the other one),
 --   lead = seconds from the start of the section to the first value, length =, items =,
 --   loud = }
-function M.songs(show, language)
+-- For checking a cached miss the player only needs the packed records.
+function M.songs(show, language, packed)
     local data = read(show_name(show, language))
     local magic, at = (data or ""):match("^(%S+)\n()")
     if magic ~= SHOW then return {} end
@@ -171,24 +189,41 @@ function M.songs(show, language)
     while at <= #data do
         local kind, lead, length, items, loud, body = data:match("^(%a+) (%S+) (%S+) (%d+) (%d+)\n()", at)
         items, loud = tonumber(items), tonumber(loud)
-        if not kind or body + items * 4 + loud - 1 > #data then return {} end
-        local song = { kind = kind, lead = tonumber(lead), length = tonumber(length) }
-        song.items, at = unpack_items(data, body, items)
-        song.loud, at = unpack_bytes(data, at, loud)
-        songs[#songs + 1] = song
+        lead, length = seconds(lead), seconds(length)
+        if (kind ~= "op" and kind ~= "ed") or not lead or not length or lead >= length
+            or body + items * 4 + loud - 1 > #data then return {} end
+        if packed then
+            local following = body + items * 4 + loud
+            songs[#songs + 1] = data:sub(at, following - 1)
+            at = following
+        else
+            local song = { kind = kind, lead = lead, length = length }
+            song.items, at = unpack_items(data, body, items)
+            song.loud, at = unpack_bytes(data, at, loud)
+            songs[#songs + 1] = song
+        end
     end
     return songs
+end
+
+local function record(s)
+    local header = ("%s %.17g %.17g %d %d\n"):format(s.kind, s.lead, s.length, #s.items, #s.loud)
+    return header .. pack(s.items) .. pack_bytes(s.loud)
+end
+
+-- Hits reorder the list. Only a different set of songs can change a miss.
+function M.song_set(songs)
+    local ids = {}
+    for i, song in ipairs(songs) do ids[i] = M.hash(type(song) == "string" and song or record(song)) end
+    table.sort(ids)
+    return table.concat(ids)
 end
 
 -- Also shortens the list to what is kept.
 function M.save_songs(show, language, songs)
     while #songs > SONGS do table.remove(songs) end
     local out = { SHOW .. "\n" }
-    for _, s in ipairs(songs) do
-        out[#out + 1] = ("%s %.17g %.17g %d %d\n"):format(s.kind, s.lead, s.length, #s.items, #s.loud)
-        out[#out + 1] = pack(s.items)
-        out[#out + 1] = pack_bytes(s.loud)
-    end
+    for _, s in ipairs(songs) do out[#out + 1] = record(s) end
     write(show_name(show, language), table.concat(out))
 end
 
@@ -197,7 +232,8 @@ end
 function M.prune()
     for _, name in ipairs(utils.readdir(folder, "files") or {}) do
         local info = utils.file_info(M.path(name))
-        local keep = name:match("%.pcm$") and KEEP_AUDIO or KEEP
+        local transient = name:match("%.pcm$") or name:match("%.cuts$") or name:match("%.tmp%d+$")
+        local keep = transient and KEEP_AUDIO or KEEP
         if info and not name:match("%.show$") and os.time() - info.mtime > keep then os.remove(M.path(name)) end
     end
 end

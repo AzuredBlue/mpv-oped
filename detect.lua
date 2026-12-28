@@ -1383,8 +1383,13 @@ end
 
 -- What a "nothing" depends on: the episodes and songs there are.
 local function evidence_of(siblings, songs)
-    local parts = { #songs }
-    for _, other in ipairs(siblings) do parts[#parts + 1] = other.path end
+    -- Only the nearest HINTS files can be consulted. A remux or a
+    -- replacement at the same path can supply a previously missing match.
+    local parts = { cache.song_set(songs) }
+    for i = 1, min(HINTS, #siblings) do
+        local path = siblings[i].path
+        parts[#parts + 1] = key_of(path) or path
+    end
     return cache.hash(table.concat(parts, "|"))
 end
 
@@ -1398,7 +1403,10 @@ end
 function M.cached(path, kind)
     local episode, key = show.parse(path), key_of(path)
     if not episode or not key then return nil end
-    return cache.outcome(key, kind, evidence_of(show.siblings(path, episode), cache.songs(episode.show, pick.language)))
+    -- Only negative results depend on the directory and the show's songs.
+    return cache.outcome(key, kind, function()
+        return evidence_of(show.siblings(path, episode), cache.songs(episode.show, pick.language, true))
+    end)
 end
 
 -- Keeps the songs of an episode whose opening and ending were found without listening to them.
@@ -1428,11 +1436,12 @@ function M.find(path, kind)
     if not episode then return false, "not an episode", 0 end
     if not key then return nil, "cannot read the file" end
     local siblings, songs = show.siblings(path, episode), cache.songs(episode.show, pick.language)
-    local evidence = evidence_of(siblings, songs)
+    local function evidence() return evidence_of(siblings, songs) end
     local section = cache.outcome(key, kind, evidence)
     M.trace("%s: show '%s' episode %g, %d other episodes, %d known songs%s", kind, episode.show, episode.number,
         #siblings, #songs, section ~= nil and ", result already cached" or "")
     if section ~= nil then return section, "cache", 0 end
+    local first = songs[1]
     local how
     if #siblings > 0 or #songs > 0 then
         section, how = search(path, kind, siblings, songs)
@@ -1448,8 +1457,9 @@ function M.find(path, kind)
         if kind == "ed" and is_over(path, section.stop) then section.stop = track.duration end
         if kind == "ed" and is_piece(section, track.duration) then section, how = false, "only a piece of the song" end
     end
-    if #songs > 0 then cache.save_songs(episode.show, pick.language, songs) end
-    cache.save_outcome(key, kind, evidence_of(siblings, songs), section)
+    -- Learning and promotion both put the affected song first.
+    if songs[1] ~= first then cache.save_songs(episode.show, pick.language, songs) end
+    cache.save_outcome(key, kind, not section and evidence(), section)
     M.trace("%s: %s (%s), %.0f s of audio decoded", kind,
         section and ("%.2f to %.2f s"):format(section.start, section.stop) or "nothing", how, decoded)
     return section, how, decoded

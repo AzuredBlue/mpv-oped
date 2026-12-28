@@ -877,6 +877,48 @@ function tests.nothing_is_forgotten_when_there_is_new_evidence()
     equal(cache.outcome("k", "op", "8").stop, 150.5)
 end
 
+function tests.a_replaced_neighbor_invalidates_a_miss()
+    detect.setup(nil, "ja")
+    local first = season("Replaced", { false, false })
+    equal(detect.find(first, "ed"), false)
+    equal(detect.cached(first, "ed"), false)
+    local file = assert(io.open(cache.path("Replaced - 02.mkv"), "ab"))
+    file:write("new audio")
+    file:close()
+    equal(detect.cached(first, "ed"), nil)
+end
+
+function tests.song_evidence_ignores_order_but_not_replacement()
+    local a, b = known("op"), known("ed")
+    local before = cache.song_set({ a, b })
+    equal(cache.song_set({ b, a }), before)
+    cache.save_songs("order", "ja", { a, b })
+    equal(cache.song_set(cache.songs("order", "ja", true)), before)
+    b.items[1] = b.items[1] + 1
+    equal(cache.song_set({ a, b }) ~= before, true)
+end
+
+function tests.only_a_cached_miss_needs_the_directory()
+    local calls = 0
+    local function evidence() calls = calls + 1 return "v" end
+    equal(cache.outcome("lazy", "op", evidence), nil)
+    cache.save_outcome("lazy", "op", "", { start = 1, stop = 91 })
+    equal(cache.outcome("lazy", "op", evidence).stop, 91)
+    equal(calls, 0)
+    cache.save_outcome("lazy", "op", "v", false)
+    equal(cache.outcome("lazy", "op", evidence), false)
+    equal(calls, 1)
+end
+
+function tests.bad_times_in_the_cache_are_ignored()
+    cache.save_outcome("broken", "op", "", { start = 100, stop = 90 })
+    equal(cache.outcome("broken", "op", ""), nil)
+    cache.save_track("broken", { duration = math.huge })
+    equal(cache.track("broken"), nil)
+    cache.save_songs("broken", "", { { kind = "op", lead = 0, length = -1, items = {}, loud = {} } })
+    equal(#cache.songs("broken", ""), 0)
+end
+
 function tests.what_is_stored_comes_back_and_damage_is_ignored()
     local w = window.new(3.5)
     window.writer(w):push(audio(3, 6))

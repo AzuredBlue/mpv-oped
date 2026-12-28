@@ -153,8 +153,9 @@ same way.
 
 Decoding runs with the lowest CPU and disk priority and reads one file at a time.
 Results live in `mpv-oped` in mpv's cache folder, never next to the videos. Each
-file is fingerprinted once; a changed file is noticed by its size and date. The
+file can reuse earlier fingerprints. A changed file is noticed by its size and date. The
 known songs of a show stay, so new episodes work after the old ones are deleted.
+A previous miss is checked again when a nearby episode or the set of known songs changes.
 Deleting the folder resets everything.
 
 If something does not work, set `debug=yes`, or run `mpv --msg-level=mpv_oped=v FILE`.
