@@ -1118,7 +1118,8 @@ end
 -- Compares another episode, and reads its first or last `want` seconds for that. As it only has
 -- one opening or ending, the place of that is enough if the files show it. Returns what was read,
 -- the same as shared(), and whether it was only that place.
-local function compare(mine, other, kind, siblings, want, duration)
+local function compare(mine_path, mine, other, kind, siblings, want, duration)
+    if index.duplicate(mine_path, other) then return nil, {}, {} end
     -- Each successful read calls enough on its final window, including
     -- cached and widened windows. Keep that comparison for the caller.
     local settled, probes, list, covered, open
@@ -1306,7 +1307,7 @@ local function search(path, kind, siblings, songs)
             local extent = i > compared and min(farthest() + STANDARD[1] - SHORTEST + AROUND, reach, rules.windows[NORMAL]) or reach
             local theirs, list, some, only = nil, {}, {}, true
             if #candidates + #covered > 0 or not same_song(other) then
-                theirs, list, some, only = compare(mine, other, kind, siblings, extent, duration)
+                theirs, list, some, only = compare(path, mine, other, kind, siblings, extent, duration)
                 heard[other] = theirs
             end
             if only and not usual[other] then usual[other], usual[#usual + 1] = true, other end

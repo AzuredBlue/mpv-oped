@@ -67,8 +67,11 @@ local function fetch(file, at)
     local _, from = number(head, 1, true)
     local size
     size, from = number(head, from)
-    file:seek("set", at + from - 1)
-    return file:read(size)
+    -- Never allocate an unbounded buffer for a damaged or unknown size.
+    -- Only track headers and cues are fetched here.
+    if size > 16 * 1024 * 1024 or not file:seek("set", at + from - 1) then return nil end
+    local data = file:read(size)
+    if data and #data == size then return data end
 end
 
 -- { tracks =, duration =, scale = seconds per tick, start = of the positions in the index, index = } or

@@ -551,6 +551,20 @@ function tests.the_same_cuts_show_where_a_section_is()
     equal(count, 0)
 end
 
+function tests.a_copy_cannot_confirm_its_own_cuts()
+    local times = { 0, 5.1, 11.3, 19.8, 27.2, 33.9, 45.5, 52.7, 60.4, 71.6, 83.2, 90 }
+    local a = with_cuts("Copy - 01.mkv", times)
+    local b = with_cuts("Copy - 02.mkv", times)
+    equal(index.duplicate(a, b), true)
+    equal(index.shared(a, b, false, 720), false)
+    equal(index.same(a, b, false, 720), false)
+end
+
+function tests.a_bad_cue_time_cannot_size_an_index()
+    local path = matroska("huge.mkv", constant(100000, 30), { [30] = 4000000 })
+    equal(index.cuts(path), nil)
+end
+
 function tests.whole_pictures_show_cuts_without_decoding()
     local pictures = {}
     for i = 0, 200 do pictures[9 + i / 25] = false end

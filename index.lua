@@ -54,7 +54,7 @@ local function read(file)
                     times[#times + 1], positions[#positions + 1] = entry.time, entry.cluster
                 end
             end
-            return times, positions, info.duration
+            return times, positions, info.duration, info.entries
         end
     end
 end
@@ -88,17 +88,20 @@ local function rate_of(path)
     rates[path] = false
     local file = io.open(path, "rb")
     if not file then return false end
-    local ok, times, positions, duration = pcall(read, file)
+    local ok, times, positions, duration, entries = pcall(read, file)
     file:close()
     if not ok or not times or #times < 20 then return false end
     local at, i = {}, 1 -- positions every half second
     local count = floor(times[#times])
+    -- A corrupt timestamp must not size an array. Even a full day is
+    -- far beyond the episode windows.
+    if count < 1 or count > 24 * 3600 then return false end
     for half = 0, 2 * count do
         while i < #times - 1 and times[i + 1] < half / 2 do i = i + 1 end
         local part = max(min((half / 2 - times[i]) / (times[i + 1] - times[i]), 1), 0)
         at[half] = positions[i] + part * (positions[i + 1] - positions[i])
     end
-    local out = { root = {} }
+    local out = { root = {}, entries = entries }
     for k = 1, count do
         local bytes = max(at[min(2 * k + 1, 2 * count)] - at[max(2 * k - 3, 0)], 4000)
         out[k], out.root[k] = log(bytes), sqrt(bytes)
@@ -111,6 +114,14 @@ local function rate_of(path)
     out.cuts, out.duration = cuts_of(times), duration
     rates[path] = out
     return out
+end
+
+-- matroska.entries shares a table only for byte-identical cue indexes.
+-- Two copies must not confirm each other's story scenes.
+function M.duplicate(path, other)
+    local a = rate_of(path)
+    local b = a and rate_of(other)
+    return b and a.entries == b.entries
 end
 
 -- Times of the cuts in a file, or nil if its index does not have them.
@@ -194,6 +205,7 @@ function M.shared(path, other, at_end, reach)
     end
     local a, b = part(path), part(other)
     if not a or not b then return nil end
+    if M.duplicate(path, other) then return false end
     local count = {}
     for _, x in ipairs(a) do
         for _, y in ipairs(b) do count[y - x] = (count[y - x] or 0) + 1 end
@@ -343,6 +355,7 @@ end
 local function find_same(path, other, at_end, reach)
     local a, b = rate_of(path), rate_of(other)
     if not a or not b then return nil end
+    if M.duplicate(path, other) then return false end
     local n, x, y = LENGTH, a.root, b.root
     local first_a, first_b = at_end and max(#a - reach, 0) or 0, at_end and max(#b - reach, 0) or 0
     local count_a, count_b = min(reach, a.used - first_a), min(reach, b.used - first_b)
