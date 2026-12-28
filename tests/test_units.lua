@@ -687,6 +687,48 @@ function tests.subtitles_tell_whether_people_talk()
     equal(subtitles.open(cache.path("missing.mkv")), nil)
 end
 
+function tests.a_style_change_alone_does_not_make_silences_safe()
+    local lines = dialogue(0, 0)
+    for _, line in ipairs(lines) do
+        if line[1] > 200 and line[1] < 290 then line[3] = "Inner voice" end
+    end
+    local sizes = constant(100000, 1000)
+    local said = subtitles.open(matroska("inner.mkv", sizes, nil, lines))
+    equal(subtitles.talk(said, 200, 290, true), true)
+    said = subtitles.open(matroska("lyrics.mkv", sizes, nil, dialogue(200, 290)))
+    equal(subtitles.talk(said, 200, 290, true), false)
+end
+
+function tests.bilingual_lyrics_need_coincident_times()
+    local function talks(offset)
+        local lines = dialogue(0, 0)
+        for i = #lines, 1, -1 do
+            local line = lines[i]
+            if line[1] > 200 and line[1] < 290 then
+                line[3] = "Translation"
+                table.insert(lines, i + 1, { line[1] + offset, 3, "Romanization", "Words" })
+            end
+        end
+        local said = subtitles.open(matroska("pair.mkv", constant(100000, 1000), nil, lines))
+        return subtitles.talk(said, 200, 290, true)
+    end
+    equal(talks(0), false)
+    equal(talks(1), true)
+end
+
+function tests.the_title_at_the_end_of_an_opening_changes()
+    local function file(name, text)
+        local lines = dialogue(0, 0)
+        for i = #lines, 1, -1 do if lines[i][1] < 120 then table.remove(lines, i) end end
+        lines[#lines + 1] = { 107, 6, "Title", text }
+        table.sort(lines, function(a, b) return a[1] < b[1] end)
+        return matroska(name, constant(100000, 1000), nil, lines)
+    end
+    local a = file("First.mkv", "First")
+    equal(subtitles.card(a, file("Second.mkv", "Second"), 114, 0), 107)
+    equal(subtitles.card(a, file("Same.mkv", "First"), 114, 0), nil)
+end
+
 function tests.lines_that_both_episodes_have_are_no_dialogue()
     local sizes = constant(100000, 1000)
     -- Lyrics with irregular times, `shift` seconds later, among other lines.

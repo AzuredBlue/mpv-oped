@@ -117,7 +117,7 @@ local function each_line(said, file, lines, most, found)
         if said.styled then
             style, text = text:match("^%d+,%d+,([^,]*),[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,(.*)")
         end
-        if found(style or "", text or "", floor((#lines - i) / step)) then return end
+        if found(style or "", text or "", floor((#lines - i) / step), line) then return end
     end
 end
 
@@ -128,9 +128,17 @@ local function is_speech(text)
     return text:find("[%l\128-\255]") ~= nil
 end
 
+-- A language initial can follow OP or ED on bilingual lyrics.
+local function song_style(style)
+    local name = style:lower()
+    return name:find("%f[%a]op%a?%f[%A]") or name:find("%f[%a]ed%a?%f[%A]")
+        or name:find("lyrics") or name:find("karaoke") or name:find("song")
+        or name:find("opening") or name:find("ending")
+end
+
 -- Whether more than `few` of some lines are dialogue, or nil if that cannot be read. The style
 -- of the dialogue is the usual one of the lines that are not between two times.
-local function spoken(said, lines, few, start, stop)
+local function spoken(said, lines, few, start, stop, strict)
     if #lines <= few then return false end
     local outside = {}
     for _, line in ipairs(said.lines) do
@@ -140,12 +148,33 @@ local function spoken(said, lines, few, start, stop)
     if not file then return nil end
     local ok, talk = pcall(function()
         local speech, most = {}, 0
-        each_line(said, file, lines, MOST, function(style, text, left)
-            if is_speech(text) then speech[style] = (speech[style] or 0) + 1 end
+        local paired, previous, prior = {}, nil, nil
+        each_line(said, file, lines, MOST, function(style, text, left, line)
+            if is_speech(text) then
+                speech[style] = (speech[style] or 0) + 1
+                -- Bilingual lyrics often repeat the same interval in
+                -- two styles. Count each pair only once.
+                if strict and previous and prior ~= style and previous.start == line.start
+                    and previous.stop == line.stop then
+                    paired[style] = (paired[style] or 0) + 1
+                    paired[prior] = (paired[prior] or 0) + 1
+                    previous = nil
+                else
+                    previous, prior = line, style
+                end
+            end
             most = max(most, speech[style] or 0)
             return most + left <= few or not said.styled and most > few
         end)
         if most <= few or not said.styled then return most > few end
+        -- Without a matching scene or song, a different style is weak
+        -- evidence. Monologues, flashbacks and narration also change style.
+        if strict then
+            for style, n in pairs(speech) do
+                local bilingual = (paired[style] or 0) > max(few, n / 2)
+                if n > few and not bilingual and not song_style(style) then return true end
+            end
+        end
         local count, usual, second = {}, nil, 0
         each_line(said, file, outside, SAMPLE, function(style, _, left)
             count[style] = (count[style] or 0) + 1
@@ -163,12 +192,41 @@ local function spoken(said, lines, few, start, stop)
 end
 
 -- Whether people talk between two times, or nil if that cannot be read.
-function M.talk(said, start, stop)
+function M.talk(said, start, stop, strict)
     local inside = {}
     for _, line in ipairs(said.lines) do
         if line.start > start + 2 and line.stop < stop - 2 then inside[#inside + 1] = line end
     end
-    return spoken(said, inside, FEW, start, stop)
+    return spoken(said, inside, FEW, start, stop, strict)
+end
+
+-- The music of a long opening can continue over the episode title.
+-- Keep a final caption that changes between episodes at the same time.
+function M.card(path, other, stop, shift)
+    local function caption(path, time)
+        local said = M.open(path)
+        if not said or not said.styled then return end
+        local last
+        for _, line in ipairs(said.lines) do
+            if line.start >= time then break end
+            last = line
+        end
+        if not last or abs(last.stop - time) > NEAR or last.stop - last.start < NEAR
+            or time - last.start > BESIDE then return end
+        local file = io.open(path, "rb")
+        if not file then return end
+        local style, text
+        local ok = pcall(each_line, said, file, { last }, 1, function(s, t)
+            style, text = s, t:gsub("{.-}", "")
+        end)
+        file:close()
+        if ok and text ~= "" then return last.start, style, text end
+    end
+    local start, style, text = caption(path, stop)
+    if start then
+        local there, theirs, words = caption(other, stop + shift)
+        if there and abs(there - start - shift) <= NEAR and style == theirs and text ~= words then return start end
+    end
 end
 
 -- Whether nobody talks in a scene that `other` has as well, see own(). Nil if the subtitles do

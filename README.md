@@ -79,7 +79,8 @@ without a click.
   them if they mark the same cut. Only a `Credits` inside the ending is removed.
 - **A single episode**, with no other one of the same show in the folder or watched before:
   only sound of 90 seconds between two silences is marked, and only if the subtitles in the
-  file show that nobody talks there.
+  file show that nobody talks there. For this fallback, a different subtitle
+  style alone is not enough. A monologue can have a style of its own.
 - **Films and network streams** are left alone.
 - **Not certain**: nothing is marked. A wrong skip is worse than a missing one.
 
@@ -118,7 +119,9 @@ The second mpv runs `worker.lua`, which takes the quick way first:
    not settle it, it compares the sound of the whole scene.
 4. It checks that nobody talks there (`subtitles.lua`). The index lists the subtitles as well.
    Lines that both episodes have at the same distance are lyrics or signs. Others can be
-   dialogue, which their style and their text tell.
+   dialogue, which their style and their text tell. A long opening can run
+   over the episode title. If a final caption changes between episodes,
+   the title is left in.
 
 That settles most files. For the others, it
 

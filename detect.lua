@@ -1112,6 +1112,10 @@ local function search_pictures(path, kind, siblings)
     if not best then return nil end
     local section, how = settle(with, best)
     if section == nil then return nil, best.count and with end
+    if section and kind == "op" and length(section) > usual + BESIDE then
+        local card = subtitles.card(path, with.path, section.stop, best.shift)
+        if card then section.stop = card end
+    end
     return section, how
 end
 
@@ -1220,7 +1224,7 @@ local function without_the_sound(path, kind, siblings, candidates, covered)
     -- Scenes with credits on top can be between two silences as well, but people talk there.
     -- If the sound says that it starts or stops somewhere else, that counts more.
     if #exact == 1 and said and not has_one_of(candidates, exact[1])
-        and subtitles.talk(said, exact[1].start, exact[1].stop) == false then
+        and subtitles.talk(said, exact[1].start, exact[1].stop, true) == false then
         return exact[1], "silences"
     end
 end
