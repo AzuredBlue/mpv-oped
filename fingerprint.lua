@@ -98,20 +98,39 @@ local function chroma_row(samples, at)
         re[i], im[i], re[i + 2], im[i + 2] = ar + cr, ai + ci, ar - cr, ai - ci
         re[i + 1], im[i + 1], re[i + 3], im[i + 3] = br + di, bi - dr, br - di, bi + dr
     end
+    -- Fuse adjacent radix-2 stages, keeping the intermediate sums in
+    -- registers. The two butterflies in the first stage use the same root.
     local half = 4
-    while half < N do
-        for k = 0, half - 1 do
-            local wr, wi = twiddle_re[half + k], twiddle_im[half + k]
-            for i = k + 1, N, 2 * half do
-                local j = i + half
-                local r, m = re[j], im[j]
+    while half < N / 2 do
+        for base = 1, N, 4 * half do
+            for k = 0, half - 1 do
+                local a, b = base + k, base + k + half
+                local c, d = a + 2 * half, b + 2 * half
+                local wr, wi = twiddle_re[half + k], twiddle_im[half + k]
+                local br, bi = re[b] * wr - im[b] * wi, re[b] * wi + im[b] * wr
+                local dr, di = re[d] * wr - im[d] * wi, re[d] * wi + im[d] * wr
+                local ar, ai, cr, ci = re[a], im[a], re[c], im[c]
+                local r, m = cr + dr, ci + di
+                wr, wi = twiddle_re[2 * half + k], twiddle_im[2 * half + k]
                 local tr, ti = r * wr - m * wi, r * wi + m * wr
-                r, m = re[i], im[i]
-                re[j], im[j] = r - tr, m - ti
-                re[i], im[i] = r + tr, m + ti
+                re[a], im[a] = ar + br + tr, ai + bi + ti
+                re[c], im[c] = ar + br - tr, ai + bi - ti
+                r, m = cr - dr, ci - di
+                wr, wi = twiddle_re[3 * half + k], twiddle_im[3 * half + k]
+                tr, ti = r * wr - m * wi, r * wi + m * wr
+                re[b], im[b] = ar - br + tr, ai - bi + ti
+                re[d], im[d] = ar - br - tr, ai - bi - ti
             end
         end
-        half = half * 2
+        half = half * 4
+    end
+    -- Eleven stages leave one final pair of half-size transforms.
+    for i = 1, half do
+        local j = i + half
+        local wr, wi = twiddle_re[j - 1], twiddle_im[j - 1]
+        local tr, ti = re[j] * wr - im[j] * wi, re[j] * wi + im[j] * wr
+        re[j], im[j] = re[i] - tr, im[i] - ti
+        re[i], im[i] = re[i] + tr, im[i] + ti
     end
     local row = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
     for k = FIRST_BIN, LAST_BIN do

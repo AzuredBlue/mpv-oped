@@ -101,6 +101,19 @@ function tests.unrelated_audio_and_silence_do_not_match()
     equal(#match.runs(constant(match.SILENCE, 2000), constant(match.SILENCE, 2000)), 0, "runs")
 end
 
+function tests.fingerprints_stay_compatible_with_cached_values()
+    -- Recorded with the original radix-2 FFT on deterministic noise.
+    local w = window.new(0)
+    window.writer(w):push(audio(17, 4))
+    local expected = {
+        -679643809, -679611041, -713165441, -713165441, -713042593, -704653857,
+        -704653345, -679618561, -679610377, -679611401, -679611945,
+    }
+    -- bit32 returns unsigned values, LuaJIT returns signed ones.
+    for i, v in ipairs(expected) do expected[i] = bit.band(v, 0xffffffff) end
+    same_items(w.items, expected)
+end
+
 function tests.reading_on_equals_reading_at_once()
     local sound = audio(1, 40)
     local whole, parts = window.new(0), window.new(0)
