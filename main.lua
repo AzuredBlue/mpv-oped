@@ -15,6 +15,7 @@ local o = {
     auto_skip_ed = false,
     button = true,
     button_time = 3,
+    button_move_time = 1, -- the same after a move of the mouse
     button_bottom = 5, -- least room below the button, in percent of the window height
     mpv_path = "",
     debug = false,
@@ -469,9 +470,14 @@ hide_timer = mp.add_timeout(o.button_time, function()
 end)
 hide_timer:kill()
 
--- Shows the button for the full time from now on.
-local function show_button()
+local hide_at = 0
+
+-- Shows the button for this many seconds from now on, or longer if it already had more left.
+local function show_button(seconds)
+    local now = mp.get_time()
+    hide_at = math.max(hide_at, now + seconds)
     hide_timer:kill()
+    hide_timer.timeout = hide_at - now
     hide_timer:resume()
     set_shown(true)
 end
@@ -480,17 +486,17 @@ local mouse
 local function on_mouse(_, pos)
     if not pos then return end
     -- Like the controls of a streaming service: every move shows the button and
-    -- starts its time again, a cursor that lies still lets it hide, even on the button.
+    -- starts its short time again, a cursor that lies still lets it hide, even on the button.
     local moved = pos.x ~= mouse.x or pos.y ~= mouse.y
     mouse = pos
-    if moved and pos.hover then show_button() end
+    if moved and pos.hover then show_button(o.button_move_time) end
     set_hover(over_button(pos))
 end
 
--- Pausing shows the button again for the same time.
+-- Pausing shows the button again for the full time.
 local function on_pause(_, paused)
     if paused and not mp.get_property_native("eof-reached") then -- keep-open pauses at the end
-        show_button()
+        show_button(o.button_time)
         set_hover(over_button(mouse)) -- the cursor may already be there
     end
 end
@@ -544,7 +550,7 @@ local function enter(section)
         mp.observe_property("osd-dimensions", "native", on_resize)
         mp.observe_property("user-data/osc/margins", "native", on_resize)
         mp.observe_property("mouse-pos", "native", on_mouse)
-        show_button()
+        show_button(o.button_time)
         mp.observe_property("pause", "bool", on_pause)
     end
 end

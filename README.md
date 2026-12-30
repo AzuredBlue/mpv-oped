@@ -25,8 +25,9 @@ some seconds per episode, still in the background.
 
 While an opening or ending plays, there is a button at the bottom right. Click it
 or press Enter to jump to the end of the section. The button shows for the first
-seconds, and again when you move the mouse or pause. Every move, on the button or
-elsewhere, starts its time again; Enter works until the section ends.
+seconds, again when you pause, and for a shorter time when you move the mouse. Every
+move, on the button or elsewhere, starts that short time again; Enter works until the
+section ends.
 
 An ending that runs to the end of the file skips to the next playlist item.
 
@@ -41,7 +42,8 @@ Options go into `script-opts/mpv-oped.conf`:
 | `auto_skip_op` | `no` | Skip openings without asking |
 | `auto_skip_ed` | `no` | Skip endings and credits without asking |
 | `button` | `yes` | Show the button |
-| `button_time` | `3` | Seconds without moving the mouse until the button hides |
+| `button_time` | `3` | Seconds the button shows when a section starts or you pause |
+| `button_move_time` | `1` | Seconds it shows after you move the mouse |
 | `button_bottom` | `5` | Least height of the button above the bottom edge, in percent of the window. Raise it if your controls cover the button |
 | `mpv_path` | | mpv to listen with, if the running one cannot be found |
 | `debug` | `no` | Say on the console what the script is doing |

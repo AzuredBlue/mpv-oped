@@ -290,6 +290,23 @@ class PlayerTest(unittest.TestCase):
         time.sleep(0.4)
         self.assertFalse(self.button_drawn(player))
 
+    def test_moving_the_mouse_shows_the_button_for_a_shorter_time(self):
+        player = self.play("--script-opts=mpv-oped-button_time=2.5,mpv-oped-button_move_time=0.6", self.files[4])
+        player.wait_chapters("OP", "Episode", "ED", "Episode")
+        player.command("mouse", 300, 300)
+        player.seek(100)
+        time.sleep(0.4)
+        player.command("mouse", 400, 300)  # does not cut the first time short
+        time.sleep(1.3)
+        self.assertTrue(self.button_drawn(player))
+        time.sleep(1.6)
+        self.assertFalse(self.button_drawn(player))
+        player.command("mouse", 300, 300)
+        time.sleep(0.4)
+        self.assertTrue(self.button_drawn(player))
+        time.sleep(0.8)
+        self.assertFalse(self.button_drawn(player))
+
     def test_skip_key_works_while_the_button_is_hidden(self):
         player = self.play("--script-opts=mpv-oped-button_time=1", self.files[4])
         player.wait_chapters("OP", "Episode", "ED", "Episode")
