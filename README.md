@@ -53,6 +53,7 @@ A key set in `input.conf` wins over `skip_key`. To bind the skip there instead:
     s script-binding mpv_oped/skip
 
 The button sits right above the controls and uses the font of the player (`osd-font`).
+expressive-osc draws it in its own style instead.
 It works out the height of the built-in controls and of uosc from their options, and
 takes what others report, such as ModernZ. Without controls, it is near the bottom edge.
 

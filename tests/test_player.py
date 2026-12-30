@@ -307,6 +307,21 @@ class PlayerTest(unittest.TestCase):
         time.sleep(0.8)
         self.assertFalse(self.button_drawn(player))
 
+    def test_expressive_osc_draws_the_button(self):
+        player = self.play(self.files[4])
+        player.command("set_property", "user-data/expressive-osc/skip", True)
+        player.wait_chapters("OP", "Episode", "ED", "Episode")
+        section = "user-data/mpv-oped/section"
+        self.assertFalse(player.get(section))
+        player.seek(100)
+        info = player.wait("the section", lambda: player.get(section))
+        self.assertEqual((info["label"], info["kind"]), ("Skip Opening", "op"))
+        time.sleep(0.4)
+        self.assertFalse(self.button_drawn(player))
+        player.command("script-binding", "mpv_oped/skip")
+        player.wait_time(info["stop"] - 0.2, info["stop"] + 1)
+        player.wait("the section to end", lambda: not player.get(section))
+
     def test_skip_key_works_while_the_button_is_hidden(self):
         player = self.play("--script-opts=mpv-oped-button_time=1", self.files[4])
         player.wait_chapters("OP", "Episode", "ED", "Episode")

@@ -453,6 +453,10 @@ local function set_hover(hover)
     draw()
 end
 
+-- expressive-osc draws the button in its own style and says so here.
+local DRAWN_ELSEWHERE = "user-data/expressive-osc/skip"
+local SECTION = "user-data/mpv-oped/section"
+
 local hide_timer
 
 local function set_shown(shown)
@@ -530,6 +534,7 @@ local function leave()
     mp.unobserve_property(on_resize)
     mp.unobserve_property(on_pause)
     mp.remove_key_binding("oped-skip-key")
+    mp.set_property_native(SECTION, false) -- mpv does not report a deletion
     set_shown(false)
 end
 
@@ -545,7 +550,8 @@ local function enter(section)
     end
     -- Not forced: menus and the console keep their keys.
     if o.skip_key ~= "" then mp.add_key_binding(o.skip_key, "oped-skip-key", skip) end
-    if o.button then
+    mp.set_property_native(SECTION, { label = LABEL[section.kind], kind = section.kind, stop = section.stop })
+    if o.button and not mp.get_property_native(DRAWN_ELSEWHERE) then
         mouse = mp.get_property_native("mouse-pos") or {}
         mp.observe_property("osd-dimensions", "native", on_resize)
         mp.observe_property("user-data/osc/margins", "native", on_resize)
