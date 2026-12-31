@@ -7,6 +7,10 @@ It looks for the pictures and the music that neighbouring episodes share. There 
 nothing to mark, no online database and no key to press: open an episode and the chapters
 `OP`, `Episode` and `ED` appear a moment later.
 
+![The opening and ending appearing as chapters on the timeline, then the opening being skipped with the button](https://raw.githubusercontent.com/AzuredBlue/mpv-oped/media/demo.webp)
+
+The controls in the clip are [expressive-osc](https://github.com/AzuredBlue/expressive-osc).
+
 ## Install
 
 Put this folder into mpv's `scripts` folder. mpv loads it on every start.
