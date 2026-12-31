@@ -15,7 +15,7 @@ The controls in the clip are [expressive-osc](https://github.com/AzuredBlue/expr
 
 Put this folder into mpv's `scripts` folder. mpv loads it on every start.
 
-    cp -r mpv-oped ~/.config/mpv/scripts/
+    git clone --single-branch https://github.com/AzuredBlue/mpv-oped ~/.config/mpv/scripts/mpv-oped
 
 On Windows it goes into `%APPDATA%\mpv\scripts\`.
 
