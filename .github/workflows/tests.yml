@@ -1,0 +1,20 @@
+name: tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - run: apt-get update && apt-get install -y --no-install-recommends python3 mpv ffmpeg xvfb xauth fonts-dejavu-core libgl1-mesa-dri
+      - name: Lua unit tests
+        run: timeout 120 mpv --no-config --idle --script=tests/test_units.lua
+      - name: Player tests with generated episodes
+        env:
+          OPED_TEST_XVFB: "1"
+          OPED_TEMPLATE_BUDGET_MS: "5000"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python3 tests/test_player.py

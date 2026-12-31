@@ -150,6 +150,9 @@ class PlayerTest(unittest.TestCase):
             shutil.copy(path, script)
         with open(os.path.join(self.config, "mpv.conf"), "w") as f:
             f.write("ao=null\nosc=no\nkeep-open=yes\ngeometry=1280x720\n")
+            if os.environ.get("OPED_TEST_XVFB"):
+                # Xvfb reports no refresh rate. Use Mesa for window screenshots and mouse tests.
+                f.write("display-fps-override=60\nvo=gpu\ngpu-sw=yes\ngpu-context=x11egl\n")
         # Stands in for any other script that uses the left button.
         with open(os.path.join(self.config, "scripts", "clicks.lua"), "w") as f:
             f.write('local n = 0\nmp.add_key_binding("MOUSE_BTN0", "click", function(e)\n'
@@ -581,7 +584,8 @@ class PlayerTest(unittest.TestCase):
         for kind in ("op", "ed"):
             reply = self.work(kind, new)
             self.assertEqual(reply["how"], "template")
-            self.assertLess(reply["ms"], 1000)
+            # Includes starting mpv. Shared runners can be slower than a local player.
+            self.assertLess(reply["ms"], int(os.environ.get("OPED_TEMPLATE_BUDGET_MS", "1000")))
 
     def test_same_language_is_compared(self):
         folder = os.path.join(self.base, "dual", "Test Show")
